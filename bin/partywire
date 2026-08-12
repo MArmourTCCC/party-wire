@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_PATH=$0
+if RESOLVED_PATH=$(readlink -f -- "$0" 2>/dev/null); then
+    SCRIPT_PATH=$RESOLVED_PATH
+fi
+PARTYWIRE_ROOT=$(CDPATH= cd -- "$(dirname -- "$SCRIPT_PATH")/.." && pwd)
+if [ -x "$PARTYWIRE_ROOT/venv/bin/python" ]; then
+    PYTHON="$PARTYWIRE_ROOT/venv/bin/python"
+else
+    PYTHON="python3"
+fi
+
+cd "$PARTYWIRE_ROOT"
+exec "$PYTHON" -m partywire.runner "$@"

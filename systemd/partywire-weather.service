@@ -1,0 +1,27 @@
+[Unit]
+Description=Refresh the Party Wire weather announcement
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=partywire
+Group=partywire
+WorkingDirectory=/opt/partywire
+ExecStart=/opt/partywire/venv/bin/python -m partywire.runner weather
+Environment=PARTYWIRE_CONFIG=/opt/partywire/config/services.yaml
+UMask=0022
+
+# The service needs the network and only three writable runtime locations.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/partywire/cache /opt/partywire/audio/generated /opt/partywire/logs
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

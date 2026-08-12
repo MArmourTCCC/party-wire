@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh Party Wire weather every five minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+AccuracySec=5s
+Persistent=true
+Unit=partywire-weather.service
+
+[Install]
+WantedBy=timers.target

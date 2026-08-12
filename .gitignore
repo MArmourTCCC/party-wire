@@ -216,3 +216,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Party Wire runtime state and local secrets
+/cache/*
+!/cache/.gitkeep
+/audio/generated/*
+!/audio/generated/.gitkeep
+/audio/static/*
+!/audio/static/.gitkeep
+/logs/*
+!/logs/.gitkeep
+/config/secrets.yaml
+
+# Editors and operating systems
+.DS_Store
+*.swp
+*.swo

@@ -1,0 +1,64 @@
+"""Local text-to-speech providers."""
+
+from __future__ import annotations
+
+import subprocess
+from abc import ABC, abstractmethod
+from pathlib import Path
+
+from partywire.config import TTSConfig
+
+
+class TTSError(RuntimeError):
+    """Raised when text-to-speech synthesis fails."""
+
+
+class TTSProvider(ABC):
+    @abstractmethod
+    def synthesize(self, text: str, output_path: Path) -> Path:
+        """Synthesize text to an intermediate audio file."""
+
+
+class EspeakNGProvider(TTSProvider):
+    def __init__(self, voice: str = "en-us", rate: int = 150, executable: str = "espeak-ng"):
+        self.voice = voice
+        self.rate = rate
+        self.executable = executable
+
+    def synthesize(self, text: str, output_path: Path) -> Path:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        command = [
+            self.executable,
+            "--voice",
+            self.voice,
+            "--speed",
+            str(self.rate),
+            "--stdout",
+            "--stdin",
+        ]
+        try:
+            with output_path.open("wb") as audio_file:
+                result = subprocess.run(
+                    command,
+                    check=False,
+                    input=text.encode("utf-8"),
+                    stdout=audio_file,
+                    stderr=subprocess.PIPE,
+                    timeout=60,
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            output_path.unlink(missing_ok=True)
+            raise TTSError(f"Could not run eSpeak NG: {exc}") from exc
+        if result.returncode != 0:
+            output_path.unlink(missing_ok=True)
+            detail = result.stderr.decode("utf-8", errors="replace").strip()
+            raise TTSError(f"eSpeak NG synthesis failed: {detail}")
+        if not output_path.is_file() or output_path.stat().st_size == 0:
+            raise TTSError("eSpeak NG produced no audio")
+        return output_path
+
+
+def create_tts_provider(config: TTSConfig) -> TTSProvider:
+    if config.provider in {"espeak", "espeak-ng"}:
+        return EspeakNGProvider(voice=config.voice, rate=config.rate)
+    raise TTSError(f"Unsupported TTS provider: {config.provider}")

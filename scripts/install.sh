@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+
+PROJECT_DIR=/opt/partywire
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run this installer as root: sudo $SCRIPT_DIR/scripts/install.sh" >&2
+    exit 1
+fi
+
+if [ "$SCRIPT_DIR" != "$PROJECT_DIR" ]; then
+    echo "Party Wire must be checked out at $PROJECT_DIR before running this installer." >&2
+    exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all
+
+if ! getent group partywire >/dev/null 2>&1; then
+    addgroup --system partywire
+fi
+if ! id partywire >/dev/null 2>&1; then
+    adduser --system --ingroup partywire --home "$PROJECT_DIR" --no-create-home \
+        --shell /usr/sbin/nologin partywire
+fi
+
+python3 -m venv "$PROJECT_DIR/venv"
+"$PROJECT_DIR/venv/bin/python" -m pip install --upgrade pip
+"$PROJECT_DIR/venv/bin/python" -m pip install -r "$PROJECT_DIR/requirements.txt"
+
+install -d -o partywire -g partywire -m 0755 \
+    "$PROJECT_DIR/cache" \
+    "$PROJECT_DIR/audio" \
+    "$PROJECT_DIR/audio/generated" \
+    "$PROJECT_DIR/audio/static" \
+    "$PROJECT_DIR/logs"
+chown -R partywire:partywire \
+    "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/logs"
+chmod 0755 "$PROJECT_DIR/bin/partywire" "$PROJECT_DIR/scripts/install.sh"
+
+install -m 0644 "$PROJECT_DIR/systemd/partywire-weather.service" \
+    /etc/systemd/system/partywire-weather.service
+install -m 0644 "$PROJECT_DIR/systemd/partywire-weather.timer" \
+    /etc/systemd/system/partywire-weather.timer
+ln -sfn "$PROJECT_DIR/bin/partywire" /usr/local/bin/partywire
+
+ASTERISK_SOUND_DIR=/var/lib/asterisk/sounds
+PARTYWIRE_SOUND_LINK=$ASTERISK_SOUND_DIR/partywire
+install -d -o asterisk -g asterisk -m 0755 "$ASTERISK_SOUND_DIR"
+if [ -e "$PARTYWIRE_SOUND_LINK" ] && [ ! -L "$PARTYWIRE_SOUND_LINK" ]; then
+    echo "$PARTYWIRE_SOUND_LINK already exists and is not a symlink; leaving it unchanged." >&2
+    exit 1
+fi
+ln -sfn "$PROJECT_DIR/audio/generated" "$PARTYWIRE_SOUND_LINK"
+
+systemctl daemon-reload
+systemctl enable --now partywire-weather.timer
+if ! systemctl start partywire-weather.service; then
+    echo "Initial weather generation failed; the timer will retry in five minutes." >&2
+fi
+
+echo "Party Wire installation complete."
+echo "Edit $PROJECT_DIR/config/services.yaml, then test with:"
+echo "  sudo -u partywire $PROJECT_DIR/bin/partywire weather --text-only"
