@@ -46,9 +46,13 @@ install -m 0644 "$PROJECT_DIR/systemd/partywire-weather.timer" \
     /etc/systemd/system/partywire-weather.timer
 ln -sfn "$PROJECT_DIR/bin/partywire" /usr/local/bin/partywire
 
-ASTERISK_SOUND_DIR=/var/lib/asterisk/sounds
+ASTERISK_SOUND_DIR=${ASTERISK_SOUND_DIR:-/var/lib/asterisk/sounds}
 PARTYWIRE_SOUND_LINK=$ASTERISK_SOUND_DIR/partywire
-install -d -o asterisk -g asterisk -m 0755 "$ASTERISK_SOUND_DIR"
+# Preserve the sound directory's existing owner. Asterisk installations built
+# from source do not necessarily create or use an "asterisk" Unix account.
+# The generated directories are traversable and .ulaw files are read-only, so
+# the Asterisk process needs no ownership or write access here.
+install -d -m 0755 "$ASTERISK_SOUND_DIR"
 if [ -e "$PARTYWIRE_SOUND_LINK" ] && [ ! -L "$PARTYWIRE_SOUND_LINK" ]; then
     echo "$PARTYWIRE_SOUND_LINK already exists and is not a symlink; leaving it unchanged." >&2
     exit 1
