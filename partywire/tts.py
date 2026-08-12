@@ -33,28 +33,34 @@ class EspeakNGProvider(TTSProvider):
             self.voice,
             "--speed",
             str(self.rate),
-            "--stdout",
+            "-w",
+            str(output_path),
             "--stdin",
         ]
         try:
-            with output_path.open("wb") as audio_file:
-                result = subprocess.run(
-                    command,
-                    check=False,
-                    input=text.encode("utf-8"),
-                    stdout=audio_file,
-                    stderr=subprocess.PIPE,
-                    timeout=60,
-                )
+            result = subprocess.run(
+                command,
+                check=False,
+                input=text,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
         except (OSError, subprocess.TimeoutExpired) as exc:
             output_path.unlink(missing_ok=True)
             raise TTSError(f"Could not run eSpeak NG: {exc}") from exc
         if result.returncode != 0:
             output_path.unlink(missing_ok=True)
-            detail = result.stderr.decode("utf-8", errors="replace").strip()
+            detail = result.stderr.strip()
             raise TTSError(f"eSpeak NG synthesis failed: {detail}")
         if not output_path.is_file() or output_path.stat().st_size == 0:
             raise TTSError("eSpeak NG produced no audio")
+        with output_path.open("rb") as audio_file:
+            header = audio_file.read(12)
+        if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+            output_path.unlink(missing_ok=True)
+            raise TTSError("eSpeak NG produced an invalid WAV file")
         return output_path
 
 
