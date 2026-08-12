@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from partywire.config import ConfigurationError, load_config
+
+
+def test_loads_configuration_and_expands_environment(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PARTYWIRE_TEST_LATITUDE", "40.5")
+    config_path = tmp_path / "services.yaml"
+    config_path.write_text(
+        f"""
+system:
+  timezone: America/New_York
+  temp_dir: {tmp_path}/cache
+  audio_dir: {tmp_path}/audio/generated
+  log_dir: {tmp_path}/logs
+tts:
+  provider: espeak-ng
+  voice: en-us
+services:
+  weather:
+    enabled: true
+    latitude: ${{PARTYWIRE_TEST_LATITUDE}}
+    longitude: 0.0
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path)
+
+    assert config.system.timezone == "America/New_York"
+    assert config.system.temp_dir == tmp_path / "cache"
+    assert config.service("weather")["latitude"] == "40.5"
+
+
+def test_rejects_relative_runtime_path(tmp_path: Path) -> None:
+    config_path = tmp_path / "services.yaml"
+    config_path.write_text(
+        """
+system:
+  timezone: America/New_York
+  temp_dir: relative/cache
+  audio_dir: /tmp/audio
+  log_dir: /tmp/logs
+tts:
+  provider: espeak-ng
+services: {}
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError, match="absolute path"):
+        load_config(config_path)
+
+
+def test_rejects_invalid_tts_rate(tmp_path: Path) -> None:
+    config_path = tmp_path / "services.yaml"
+    config_path.write_text(
+        f"""
+system:
+  timezone: America/New_York
+  temp_dir: {tmp_path}/cache
+  audio_dir: {tmp_path}/audio
+  log_dir: {tmp_path}/logs
+tts:
+  provider: espeak-ng
+  rate: very-fast
+services: {{}}
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError, match="tts.rate must be an integer"):
+        load_config(config_path)
