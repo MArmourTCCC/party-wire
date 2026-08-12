@@ -48,6 +48,8 @@ Application code and configuration stay root-owned. The unprivileged `partywire`
 
 That lets the timer replace `/opt/partywire/audio/generated/weather.ulaw` while Asterisk plays it as
 `partywire/weather`. Files are mode 0644 and directories are mode 0755; nothing is world-writable.
+The installer preserves the Asterisk sound directory's existing ownership and does not assume that
+Asterisk runs under a Unix account named `asterisk`.
 
 ## Why eSpeak NG and SoX?
 
@@ -94,6 +96,15 @@ The safe-to-rerun installer performs these operations:
 4. applies narrow runtime directory ownership.
 5. Installs and starts the systemd timer.
 6. Links the generated sound directory into Asterisk's sounds tree.
+
+The default Asterisk sounds path is `/var/lib/asterisk/sounds`. If an installation uses a different
+path, pass it when running the installer:
+
+```bash
+sudo ASTERISK_SOUND_DIR=/custom/asterisk/sounds ./scripts/install.sh
+```
+
+The installer is safe to rerun after an interrupted or failed installation.
 
 To do the equivalent Python setup manually:
 
@@ -291,8 +302,12 @@ If the configured weather extension says the file is missing:
 ```bash
 ls -l /var/lib/asterisk/sounds/partywire
 ls -l /opt/partywire/audio/generated/weather.ulaw
-sudo -u asterisk test -r /opt/partywire/audio/generated/weather.ulaw
+namei -l /opt/partywire/audio/generated/weather.ulaw
 ```
+
+Every directory in the `namei` output should allow the Asterisk process to traverse it, and the
+generated file should be readable. Party Wire uses mode 0755 for directories and 0644 for generated
+audio, regardless of the account Asterisk runs under.
 
 If weather does not refresh:
 
