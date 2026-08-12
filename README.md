@@ -322,7 +322,13 @@ If speech synthesis or conversion fails, confirm the Debian tools:
 ```bash
 espeak-ng --version
 sox --version
+sudo -u partywire espeak-ng -v en-us -s 150 \
+  -w /tmp/partywire-espeak-test.wav "Party Wire audio test"
+soxi /tmp/partywire-espeak-test.wav
 ```
+
+The eSpeak test should create a RIFF/WAVE file with a nonzero duration. Party Wire asks eSpeak to
+write this intermediate WAV directly, then uses SoX to create the final telephone-format file.
 
 Party Wire does not configure phones, gateways, analog adapters, or PBX hardware. Those components
 only need an Asterisk dialplan path to the generated announcement. A typical call path is:

@@ -27,21 +27,24 @@ class EspeakNGProvider(TTSProvider):
 
     def synthesize(self, text: str, output_path: Path) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        # eSpeak NG's --stdin behavior varies between packaged builds. Passing
+        # this short, generated announcement as one argument is reliable and is
+        # safe because subprocess never invokes a shell.
+        spoken_text = text if not text.startswith("-") else f" {text}"
         command = [
             self.executable,
-            "--voice",
+            "-v",
             self.voice,
-            "--speed",
+            "-s",
             str(self.rate),
             "-w",
             str(output_path),
-            "--stdin",
+            spoken_text,
         ]
         try:
             result = subprocess.run(
                 command,
                 check=False,
-                input=text,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
