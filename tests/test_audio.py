@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import wave
 from pathlib import Path
 
 import pytest
@@ -33,8 +34,16 @@ def test_atomic_publish_rejects_empty_file_and_preserves_destination(tmp_path: P
 
 
 class FakeTTS:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
     def synthesize(self, text: str, output_path: Path) -> Path:
-        output_path.write_bytes(b"wav-data")
+        self.calls.append(text)
+        with wave.open(str(output_path), "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(22050)
+            audio.writeframes(b"\x00\x00" * 20)
         return output_path
 
 
@@ -124,4 +133,56 @@ def test_sequence_publication_supports_opening_variable_pauses_and_closing_tail(
         trailing_silence_seconds=0.6,
     )
 
+    assert destination.read_bytes() == b"ulaw-audio"
+
+
+def test_prepared_speech_is_synthesized_once_and_reused(tmp_path: Path) -> None:
+    tts = FakeTTS()
+    publisher = AudioPublisher(tts, SegmentConverter(), logging.getLogger("test.audio"))
+    cache_path = tmp_path / "cache" / "intro.wav"
+
+    first = publisher.prepare_speech("Here's your joke.", cache_path)
+    second = publisher.prepare_speech("Here's your joke.", cache_path)
+
+    assert first == second == cache_path
+    assert tts.calls == ["Here's your joke."]
+    assert cache_path.read_bytes().startswith(b"RIFF")
+
+
+def test_sequence_reuses_prepared_segments_without_synthesizing_them(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "jokes" / "000003.ulaw"
+    intro = tmp_path / "cache" / "intro.wav"
+    outro = tmp_path / "cache" / "outro.wav"
+    intro.parent.mkdir(parents=True)
+    FakeTTS().synthesize("intro", intro)
+    FakeTTS().synthesize("outro", outro)
+    tts = FakeTTS()
+
+    class PreparedConverter(SegmentConverter):
+        def concatenate(
+            self,
+            input_paths: list[Path],
+            output_path: Path,
+            *,
+            pauses_seconds: list[float],
+            leading_silence_seconds: float,
+            trailing_silence_seconds: float,
+        ) -> None:
+            assert input_paths[0] == intro
+            assert input_paths[2] == outro
+            output_path.write_bytes(b"joined-wav")
+
+    publisher = AudioPublisher(
+        tts, PreparedConverter(), logging.getLogger("test.audio")
+    )
+    publisher.publish_sequence(
+        ["Here's your joke.", "A local joke.", "Thanks for calling."],
+        destination,
+        pauses_seconds=[0.7, 0.8],
+        prepared_segments={0: intro, 2: outro},
+    )
+
+    assert tts.calls == ["A local joke."]
     assert destination.read_bytes() == b"ulaw-audio"

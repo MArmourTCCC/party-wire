@@ -14,6 +14,22 @@ class AudioError(RuntimeError):
     """Raised when speech audio cannot be converted or published."""
 
 
+def valid_wave(path: Path) -> bool:
+    """Return whether a path contains a readable, non-empty PCM WAV."""
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        with wave.open(str(path), "rb") as audio:
+            return (
+                audio.getnchannels() > 0
+                and audio.getsampwidth() > 0
+                and audio.getframerate() > 0
+                and audio.getnframes() > 0
+            )
+    except (OSError, EOFError, wave.Error):
+        return False
+
+
 class SoxConverter:
     """Convert input audio to raw 8 kHz, mono G.711 mu-law."""
 
@@ -169,6 +185,25 @@ class AudioPublisher:
         self.logger.info("Published audio to %s", destination)
         return destination
 
+    def prepare_speech(
+        self, text: str, destination: Path, *, label: str = "shared"
+    ) -> Path:
+        """Atomically synthesize and persist a reusable WAV segment."""
+        if valid_wave(destination):
+            self.logger.info("Reusing cached %s speech", label)
+            return destination
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=f".{destination.stem}-", dir=destination.parent
+        ) as workspace:
+            speech_path = Path(workspace) / destination.name
+            self.logger.info("Generating cached %s speech", label)
+            self.tts_provider.synthesize(text, speech_path)
+            if not valid_wave(speech_path):
+                raise AudioError(f"TTS produced invalid reusable {label} speech")
+            atomic_publish(speech_path, destination)
+        return destination
+
     def publish_segments(
         self, texts: list[str], destination: Path, *, pause_seconds: float = 1.35
     ) -> Path:
@@ -187,16 +222,27 @@ class AudioPublisher:
         pauses_seconds: list[float],
         leading_silence_seconds: float = 0,
         trailing_silence_seconds: float = 0,
+        prepared_segments: dict[int, Path] | None = None,
     ) -> Path:
         """Publish speech with configurable opening, internal, and closing timing."""
         if not texts:
             raise AudioError("No speech segments were provided")
         if len(pauses_seconds) != len(texts) - 1:
             raise AudioError("Audio pause count must be one less than the segment count")
+        prepared = prepared_segments or {}
+        invalid_indexes = [index for index in prepared if not 0 <= index < len(texts)]
+        if invalid_indexes:
+            raise AudioError("Prepared speech segment index is out of range")
+        for index, path in prepared.items():
+            if not valid_wave(path):
+                raise AudioError(
+                    f"Prepared speech segment {index + 1} is missing or invalid: {path}"
+                )
         if (
             len(texts) == 1
             and leading_silence_seconds == 0
             and trailing_silence_seconds == 0
+            and not prepared
         ):
             return self.publish(texts[0], destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +252,14 @@ class AudioPublisher:
             work_dir = Path(workspace)
             speech_paths: list[Path] = []
             for index, text in enumerate(texts):
+                if index in prepared:
+                    self.logger.info(
+                        "Reusing prepared speech segment %d of %d",
+                        index + 1,
+                        len(texts),
+                    )
+                    speech_paths.append(prepared[index])
+                    continue
                 speech_path = work_dir / f"speech-{index}.wav"
                 self.logger.info("Generating speech segment %d of %d", index + 1, len(texts))
                 self.tts_provider.synthesize(text, speech_path)

@@ -47,6 +47,7 @@ Asterisk playback path. The library therefore keeps working when the Internet is
 ├── config/services.yaml       ignored deployment configuration
 ├── cache/weather.json         runtime weather API cache
 ├── cache/jokes/library.sqlite3  content metadata and play history
+├── cache/jokes/prompt-audio/  reusable synthesized intro/outro WAVs
 ├── audio/generated/           weather.ulaw and jokes-unavailable.ulaw
 ├── audio/generated/jokes/     one generated .ulaw file per joke
 ├── audio/static/              future reusable recorded prompts
@@ -306,15 +307,20 @@ an updated local policy are disabled rather than deleted, so the decision remain
 generated. It does not affect play history or manually disabled items.
 
 Each accepted item is rendered once under `/opt/partywire/audio/generated/jokes`. Two-part jokes are
-synthesized as separate intro, setup, punchline, and optional outro segments. SoX joins them using
-the configured opening, internal, and closing silence before the same atomic telephone conversion
-weather uses. One-line jokes omit the setup/punchline split but retain the configured framing.
-Failed synthesis or conversion leaves any known-good destination untouched.
+synthesized as separate setup and punchline segments. The configured intro and outro are synthesized
+once into `/opt/partywire/cache/jokes/prompt-audio`, then reused while SoX assembles every complete
+joke file with the configured opening, internal, and closing silence. The prompt cache is keyed by
+its exact text and TTS voice settings, so later imports reuse it without running Piper again. A
+prompt or voice change creates a new cache entry; changing only pause timing does not. One-line jokes
+need only one unique TTS operation. Failed synthesis or conversion leaves any known-good destination
+untouched.
 
 The library stores a render-profile hash with every generated file. Changing a pacing value,
 intro/outro text, TTS provider, voice, speaking rate, or Piper length scale marks enabled audio as
 outdated. The next `partywire jokes` or refresh regenerates those files atomically; no manual deletion
-is needed.
+is needed. During a regeneration batch, identical intro/outro speech is never synthesized once per
+joke. Log lines report `Generating cached intro speech` or `Reusing cached intro speech`, followed by
+generation only for each joke's unique segment or segments.
 
 ## Asterisk integration
 

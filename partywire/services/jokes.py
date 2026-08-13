@@ -365,6 +365,21 @@ class JokesService:
         encoded = json.dumps(profile, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
+    def _prompt_cache_path(self, text: str) -> Path:
+        profile = {
+            "version": 1,
+            "text": text,
+            "tts": {
+                "provider": self.config.tts.provider,
+                "voice": self.config.tts.voice,
+                "rate": self.config.tts.rate,
+                "length_scale": self.config.tts.length_scale,
+            },
+        }
+        encoded = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        return self.library_dir / "prompt-audio" / f"{digest}.wav"
+
     @property
     def unavailable_path(self) -> Path:
         return self.config.system.audio_dir / "jokes-unavailable.ulaw"
@@ -483,6 +498,35 @@ class JokesService:
         )
         return texts, pauses
 
+    def _prepare_shared_speech(self) -> dict[str, Path]:
+        if self.publisher is None:
+            return {}
+        prepared: dict[str, Path] = {}
+        paths_by_text: dict[str, Path] = {}
+        for label, text in (("intro", self.intro_text), ("outro", self.outro_text)):
+            if not text:
+                continue
+            path = paths_by_text.get(text)
+            if path is None:
+                path = self.publisher.prepare_speech(
+                    text,
+                    self._prompt_cache_path(text),
+                    label=label,
+                )
+                paths_by_text[text] = path
+            prepared[label] = path
+        return prepared
+
+    def _prepared_indexes(
+        self, texts: list[str], shared_speech: dict[str, Path]
+    ) -> dict[int, Path]:
+        prepared: dict[int, Path] = {}
+        if self.intro_text and "intro" in shared_speech:
+            prepared[0] = shared_speech["intro"]
+        if self.outro_text and "outro" in shared_speech:
+            prepared[len(texts) - 1] = shared_speech["outro"]
+        return prepared
+
     def _generate_missing_audio(self) -> tuple[int, int]:
         if self.publisher is None:
             return 0, 0
@@ -490,11 +534,22 @@ class JokesService:
         failures = 0
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         audio_hash = self.render_profile_hash
-        items = self.library.audio_items_needing_generation(
-            self.name,
-            self.audio_dir,
-            expected_audio_hash=audio_hash,
+        items = list(
+            self.library.audio_items_needing_generation(
+                self.name,
+                self.audio_dir,
+                expected_audio_hash=audio_hash,
+            )
         )
+        if not items:
+            return 0, 0
+        try:
+            shared_speech = self._prepare_shared_speech()
+        except Exception:
+            self.logger.exception(
+                "Could not prepare reusable Dial-a-Joke intro/outro speech"
+            )
+            return 0, 1
         for item in items:
             filename = f"{item.id:06d}.ulaw"
             destination = self.audio_dir / filename
@@ -509,6 +564,9 @@ class JokesService:
                     ),
                     trailing_silence_seconds=self._seconds(
                         "closing_pause_seconds", 0.6
+                    ),
+                    prepared_segments=self._prepared_indexes(
+                        texts, shared_speech
                     ),
                 )
                 self.library.set_audio_filename(
