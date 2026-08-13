@@ -27,4 +27,10 @@ def test_story_dialplan_uses_local_intro_story_and_fallback() -> None:
     assert "AGI(/opt/partywire/bin/partywire-story-agi)" in dialplan
     assert "Playback(${PARTYWIRE_STORY_INTRO})" in dialplan
     assert "Playback(${PARTYWIRE_STORY})" in dialplan
+    assert "Playback(${PARTYWIRE_STORY_OUTRO})" in dialplan
     assert "Playback(partywire/stories-unavailable)" in dialplan
+
+    story = dialplan.index("Playback(${PARTYWIRE_STORY})")
+    outro = dialplan.index("Playback(${PARTYWIRE_STORY_OUTRO})")
+    hangup = dialplan.index("Hangup()", outro)
+    assert story < outro < hangup

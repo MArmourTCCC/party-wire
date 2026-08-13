@@ -232,6 +232,9 @@ services:
     minimum_duration_seconds: 180
     maximum_duration_seconds: 1200
     recent_exclusion_count: 20
+    outro_text: "Thanks for calling Party Wire. Goodbye."
+    outro_pause_seconds: 0.8
+    closing_pause_seconds: 0.6
     import_limit: 25
     maximum_library_items: 250
     maximum_source_file_mb: 32
@@ -273,6 +276,12 @@ LibriVox Children's Short Works volume 50. Duration and English-language filters
 every track, followed by optional title and author blocklists. Public-domain status is not a content
 safety rating: run `stories list` after importing, inspect questionable items with `stories info`,
 and disable them. Disabled records remain visible and are never selected.
+
+The story outro is one small shared recording rather than a copy appended to every long story.
+`outro_pause_seconds` leaves a beat after the source recording, and `closing_pause_seconds` leaves
+a short tail after the spoken ending before hangup. Changing the text, pacing, TTS provider, or
+voice regenerates the shared outro during `stories init` or the next refresh. Set `outro_text: ""`
+to disable it.
 
 The remaining joke settings shape the recording without adding work to the live call. The opening
 beat prevents speech from starting immediately after answer, `intro_text` frames the service, and
@@ -389,8 +398,8 @@ play history in the shared SQLite content library. It streams the source into a 
 enforces response and disk budgets, decodes it with FFmpeg, and converts it with SoX to normalized
 8 kHz mono raw G.711 mu-law,
 atomically publishes the result, and generates a separate title intro. It never concatenates the
-intro into the long recording. Incomplete downloads are removed, and a failed refresh does not
-delete or replace any existing playable story.
+intro or shared outro into the long recording. Incomplete downloads are removed, and a failed
+refresh does not delete or replace any existing playable story.
 
 Selection behaves like a fair shuffle bag: enabled files are checked locally, recent distinct IDs
 are excluded, the lowest play-count group is preferred, and one of that group is selected randomly.
@@ -454,6 +463,7 @@ exten => 612,1,Answer()
  same => n,GotoIf($["${PARTYWIRE_STORY}" = ""]?unavailable)
  same => n,ExecIf($["${PARTYWIRE_STORY_INTRO}" != ""]?Playback(${PARTYWIRE_STORY_INTRO}))
  same => n,Playback(${PARTYWIRE_STORY})
+ same => n,ExecIf($["${PARTYWIRE_STORY_OUTRO}" != ""]?Playback(${PARTYWIRE_STORY_OUTRO}))
  same => n,Hangup()
  same => n(unavailable),Playback(partywire/stories-unavailable)
  same => n,Hangup()
@@ -487,9 +497,10 @@ The selector reads only the non-secret `system` and `services.jokes` YAML fields
 optional secrets or initialize any provider or TTS implementation.
 
 The story AGI is equally narrow. It performs no HTTP, downloads, transcoding, TTS, or refresh. It
-sets `PARTYWIRE_STORY_INTRO` when a generated intro exists and always validates the numeric story
-filename before setting `PARTYWIRE_STORY`. Normal Asterisk `Playback()` stops reading when the caller
-hangs up. If nothing is playable, the static generated unavailable prompt is used.
+sets `PARTYWIRE_STORY_INTRO` when a generated intro exists, validates the numeric story filename
+before setting `PARTYWIRE_STORY`, and sets `PARTYWIRE_STORY_OUTRO` only when the shared ending is
+enabled and present. Normal Asterisk `Playback()` stops reading when the caller hangs up. If nothing
+is playable, the static generated unavailable prompt is used.
 
 ## Adding Dial-a-Joke to an existing installation
 

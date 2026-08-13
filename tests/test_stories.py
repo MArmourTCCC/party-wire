@@ -59,7 +59,10 @@ def _service(app_config, **kwargs) -> StoriesService:
         "title_blacklist": [],
         "author_blacklist": [],
     }
-    return StoriesService(app_config, None, logging.getLogger("test"), **kwargs)
+    publisher = kwargs.pop("publisher", None)
+    return StoriesService(
+        app_config, publisher, logging.getLogger("test"), **kwargs
+    )
 
 
 def test_librivox_structured_metadata_parsing_and_normalization() -> None:
@@ -201,6 +204,60 @@ def test_intro_formatting_degrades_without_author() -> None:
     assert StoriesService.intro_text(_candidate(author=None)) == (
         "Today's story is The Tale of Test Rabbit."
     )
+
+
+def test_shared_outro_is_generated_once_and_regenerated_for_profile_change(
+    app_config,
+) -> None:
+    class PromptPublisher:
+        def __init__(self) -> None:
+            self.outros: list[dict[str, object]] = []
+
+        def publish(self, text: str, destination: Path) -> Path:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"unavailable")
+            return destination
+
+        def publish_sequence(self, texts, destination, **kwargs) -> Path:
+            self.outros.append({"texts": texts, **kwargs})
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"outro")
+            return destination
+
+    publisher = PromptPublisher()
+    service = _service(app_config, publisher=publisher)
+
+    service.ensure_runtime()
+    service.ensure_runtime()
+
+    assert service.outro_path.read_bytes() == b"outro"
+    assert publisher.outros == [
+        {
+            "texts": ["Thanks for calling Party Wire. Goodbye."],
+            "pauses_seconds": [],
+            "leading_silence_seconds": 0.8,
+            "trailing_silence_seconds": 0.6,
+        }
+    ]
+
+    service.settings["outro_text"] = "Good night from Party Wire."
+    service.ensure_runtime()
+    assert len(publisher.outros) == 2
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("outro_text", 7, "outro_text must be text"),
+        ("outro_pause_seconds", -1, "between 0 and 10"),
+        ("closing_pause_seconds", 11, "between 0 and 10"),
+    ],
+)
+def test_outro_configuration_is_validated(app_config, key, value, message) -> None:
+    service = _service(app_config)
+    service.settings[key] = value
+    with pytest.raises(ConfigurationError, match=message):
+        service._validate_settings()
 
 
 def test_refresh_failure_preserves_existing_playable_library(app_config) -> None:

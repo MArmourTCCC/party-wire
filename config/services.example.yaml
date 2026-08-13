@@ -46,6 +46,11 @@ services:
     minimum_duration_seconds: 180
     maximum_duration_seconds: 1200
     recent_exclusion_count: 20
+    # The shared outro is generated once and played after every story.
+    # Set outro_text to "" to hang up immediately after the story.
+    outro_text: "Thanks for calling Party Wire. Goodbye."
+    outro_pause_seconds: 0.8
+    closing_pause_seconds: 0.6
     import_limit: 25
     maximum_library_items: 250
     maximum_source_file_mb: 32
