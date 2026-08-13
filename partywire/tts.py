@@ -68,25 +68,24 @@ class PiperProvider(TTSProvider):
         model_path: Path,
         length_scale: float = 1.0,
         python_executable: str | None = None,
+        fallback_model_path: Path | None = None,
     ) -> None:
         self.model_path = model_path
         self.length_scale = length_scale
         self.python_executable = python_executable or sys.executable
+        self.fallback_model_path = fallback_model_path
 
     def synthesize(self, text: str, output_path: Path) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path = self.model_path.with_suffix(self.model_path.suffix + ".json")
-        if not self.model_path.is_file():
-            raise TTSError(f"Piper voice model not found: {self.model_path}")
-        if not config_path.is_file():
-            raise TTSError(f"Piper voice configuration not found: {config_path}")
+        model_path = self._resolve_model_path()
+        config_path = model_path.with_suffix(model_path.suffix + ".json")
 
         command = [
             self.python_executable,
             "-m",
             "piper",
             "-m",
-            str(self.model_path),
+            str(model_path),
             "-c",
             str(config_path),
             "--length-scale",
@@ -115,6 +114,18 @@ class PiperProvider(TTSProvider):
         _validate_wave(output_path, "Piper")
         return output_path
 
+    def _resolve_model_path(self) -> Path:
+        candidates = [self.model_path]
+        if self.fallback_model_path and self.fallback_model_path != self.model_path:
+            candidates.append(self.fallback_model_path)
+        for candidate in candidates:
+            config_path = candidate.with_suffix(candidate.suffix + ".json")
+            if candidate.is_file() and config_path.is_file():
+                return candidate
+
+        expected = ", ".join(str(path) for path in candidates)
+        raise TTSError(f"No complete Piper voice model found; expected one of: {expected}")
+
 
 def _validate_wave(output_path: Path, provider_name: str) -> None:
     if not output_path.is_file() or output_path.stat().st_size == 0:
@@ -136,5 +147,10 @@ def create_tts_provider(config: TTSConfig) -> TTSProvider:
         return PiperProvider(
             model_path=config.model_dir / f"{config.voice}.onnx",
             length_scale=config.length_scale,
+            fallback_model_path=(
+                config.model_dir / f"{config.fallback_voice}.onnx"
+                if config.fallback_voice
+                else None
+            ),
         )
     raise TTSError(f"Unsupported TTS provider: {config.provider}")

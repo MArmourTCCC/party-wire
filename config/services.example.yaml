@@ -9,6 +9,7 @@ tts:
   # Piper is local neural TTS. The installer downloads this model once.
   provider: piper
   voice: en_US-lessac-medium
+  fallback_voice: en_US-lessac-medium
   model_dir: /opt/partywire/voices
   length_scale: 1.0
 

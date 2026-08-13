@@ -151,6 +151,7 @@ system:
 tts:
   provider: piper
   voice: en_US-lessac-medium
+  fallback_voice: en_US-lessac-medium
   model_dir: /opt/partywire/voices
   length_scale: 1.0
 
@@ -163,6 +164,11 @@ services:
     units: fahrenheit
     cache_seconds: 300
 ```
+
+When Piper is selected, the installer downloads `voice`. If that model cannot be provisioned, it
+downloads `fallback_voice` instead. Runtime synthesis also selects the fallback whenever the primary
+model or its matching `.onnx.json` file is absent. Set `fallback_voice` to an empty value to disable
+fallback behavior.
 
 The example's `0.0, 0.0` coordinates are intentionally non-personal placeholders. Replace both
 values in `services.yaml` before enabling the timer. Open-Meteo requires no API key. A future

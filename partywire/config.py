@@ -35,6 +35,7 @@ class TTSConfig:
     rate: int = 150
     model_dir: Path | None = None
     length_scale: float = 1.0
+    fallback_voice: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,10 +145,13 @@ def load_config(path: Path | str | None = None) -> PartyWireConfig:
     if not 0.5 <= length_scale <= 2.0:
         raise ConfigurationError("tts.length_scale must be between 0.5 and 2.0")
     model_dir: Path | None = None
+    fallback_voice: str | None = None
     if provider == "piper":
         model_dir = _absolute_path(
             tts.get("model_dir", "/opt/partywire/voices"), "tts.model_dir"
         )
+        fallback_setting = tts.get("fallback_voice", "en_US-lessac-medium")
+        fallback_voice = str(fallback_setting) if fallback_setting else None
     timezone_name = str(system["timezone"])
     try:
         ZoneInfo(timezone_name)
@@ -182,6 +186,7 @@ def load_config(path: Path | str | None = None) -> PartyWireConfig:
             rate=rate,
             model_dir=model_dir,
             length_scale=length_scale,
+            fallback_voice=fallback_voice,
         ),
         services=normalized_services,
         source_path=source,
