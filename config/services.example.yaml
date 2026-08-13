@@ -27,3 +27,11 @@ services:
     provider: jokeapi
     minimum_library_size: 50
     recent_exclusion_count: 10
+    # Empty intro_text or outro_text disables that spoken segment.
+    intro_text: "Here's your joke."
+    lead_in_seconds: 0.4
+    intro_pause_seconds: 0.7
+    punchline_pause_seconds: 1.5
+    outro_text: "Thanks for calling Party Wire."
+    outro_pause_seconds: 0.8
+    closing_pause_seconds: 0.6

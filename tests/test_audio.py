@@ -57,10 +57,18 @@ def test_conversion_failure_preserves_known_good_audio(tmp_path: Path) -> None:
 
 class SegmentConverter:
     def concatenate(
-        self, input_paths: list[Path], output_path: Path, *, pause_seconds: float
+        self,
+        input_paths: list[Path],
+        output_path: Path,
+        *,
+        pauses_seconds: list[float],
+        leading_silence_seconds: float,
+        trailing_silence_seconds: float,
     ) -> None:
         assert len(input_paths) == 2
-        assert pause_seconds == 1.25
+        assert pauses_seconds == [1.25]
+        assert leading_silence_seconds == 0
+        assert trailing_silence_seconds == 0
         output_path.write_bytes(b"joined-wav")
 
     def convert(self, input_path: Path, output_path: Path) -> None:
@@ -78,6 +86,42 @@ def test_segment_publication_reuses_audio_pipeline_and_publishes_atomically(
         ["Why did it cross?", "To reach the other side."],
         destination,
         pause_seconds=1.25,
+    )
+
+    assert destination.read_bytes() == b"ulaw-audio"
+
+
+def test_sequence_publication_supports_opening_variable_pauses_and_closing_tail(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "jokes" / "000002.ulaw"
+
+    class SequenceConverter(SegmentConverter):
+        def concatenate(
+            self,
+            input_paths: list[Path],
+            output_path: Path,
+            *,
+            pauses_seconds: list[float],
+            leading_silence_seconds: float,
+            trailing_silence_seconds: float,
+        ) -> None:
+            assert len(input_paths) == 4
+            assert pauses_seconds == [0.7, 1.8, 0.9]
+            assert leading_silence_seconds == 0.4
+            assert trailing_silence_seconds == 0.6
+            output_path.write_bytes(b"joined-wav")
+
+    publisher = AudioPublisher(
+        FakeTTS(), SequenceConverter(), logging.getLogger("test.audio")
+    )
+
+    publisher.publish_sequence(
+        ["Here's your joke.", "Setup?", "Punchline.", "Thanks for calling."],
+        destination,
+        pauses_seconds=[0.7, 1.8, 0.9],
+        leading_silence_seconds=0.4,
+        trailing_silence_seconds=0.6,
     )
 
     assert destination.read_bytes() == b"ulaw-audio"

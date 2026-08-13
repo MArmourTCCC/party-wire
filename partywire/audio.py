@@ -49,29 +49,65 @@ class SoxConverter:
             raise AudioError(f"SoX conversion failed: {detail}")
 
     def concatenate(
-        self, input_paths: list[Path], output_path: Path, *, pause_seconds: float
+        self,
+        input_paths: list[Path],
+        output_path: Path,
+        *,
+        pauses_seconds: list[float],
+        leading_silence_seconds: float = 0,
+        trailing_silence_seconds: float = 0,
     ) -> None:
-        """Join WAV segments with PCM silence between them."""
-        if len(input_paths) < 2:
-            raise AudioError("At least two audio segments are required")
-        silence_path = output_path.with_name(f".{output_path.stem}-silence.wav")
+        """Join WAV segments with independently sized silence intervals."""
+        if not input_paths:
+            raise AudioError("At least one audio segment is required")
+        if len(pauses_seconds) != len(input_paths) - 1:
+            raise AudioError("Audio pause count must be one less than the segment count")
+        durations = [
+            leading_silence_seconds,
+            *pauses_seconds,
+            trailing_silence_seconds,
+        ]
+        if any(duration < 0 for duration in durations):
+            raise AudioError("Audio silence durations cannot be negative")
+        silence_paths: list[Path] = []
         try:
             with wave.open(str(input_paths[0]), "rb") as source:
                 channels = source.getnchannels()
                 sample_width = source.getsampwidth()
                 sample_rate = source.getframerate()
-            frame_count = max(1, int(sample_rate * pause_seconds))
-            with wave.open(str(silence_path), "wb") as silence:
-                silence.setnchannels(channels)
-                silence.setsampwidth(sample_width)
-                silence.setframerate(sample_rate)
-                silence.writeframes(b"\x00" * frame_count * channels * sample_width)
+
+            def silence_file(duration: float, index: int) -> Path | None:
+                if duration <= 0:
+                    return None
+                silence_path = output_path.with_name(
+                    f".{output_path.stem}-silence-{index}.wav"
+                )
+                frame_count = max(1, int(sample_rate * duration))
+                with wave.open(str(silence_path), "wb") as silence:
+                    silence.setnchannels(channels)
+                    silence.setsampwidth(sample_width)
+                    silence.setframerate(sample_rate)
+                    silence.writeframes(
+                        b"\x00" * frame_count * channels * sample_width
+                    )
+                silence_paths.append(silence_path)
+                return silence_path
 
             command = [self.executable]
+            leading_path = silence_file(leading_silence_seconds, 0)
+            if leading_path:
+                command.append(str(leading_path))
             for index, input_path in enumerate(input_paths):
                 if index:
-                    command.append(str(silence_path))
+                    pause_path = silence_file(pauses_seconds[index - 1], index)
+                    if pause_path:
+                        command.append(str(pause_path))
                 command.append(str(input_path))
+            trailing_path = silence_file(
+                trailing_silence_seconds, len(input_paths) + 1
+            )
+            if trailing_path:
+                command.append(str(trailing_path))
             command.append(str(output_path))
             result = subprocess.run(
                 command,
@@ -83,7 +119,8 @@ class SoxConverter:
         except (OSError, subprocess.TimeoutExpired, wave.Error) as exc:
             raise AudioError(f"Could not concatenate speech segments: {exc}") from exc
         finally:
-            silence_path.unlink(missing_ok=True)
+            for silence_path in silence_paths:
+                silence_path.unlink(missing_ok=True)
         if result.returncode != 0:
             detail = result.stderr.strip() or f"exit status {result.returncode}"
             raise AudioError(f"SoX concatenation failed: {detail}")
@@ -135,10 +172,32 @@ class AudioPublisher:
     def publish_segments(
         self, texts: list[str], destination: Path, *, pause_seconds: float = 1.35
     ) -> Path:
-        """Synthesize separate phrases, join them with silence, and publish atomically."""
-        if len(texts) < 2:
-            if not texts:
-                raise AudioError("No speech segments were provided")
+        """Publish phrases with one consistent pause between each pair."""
+        return self.publish_sequence(
+            texts,
+            destination,
+            pauses_seconds=[pause_seconds] * max(0, len(texts) - 1),
+        )
+
+    def publish_sequence(
+        self,
+        texts: list[str],
+        destination: Path,
+        *,
+        pauses_seconds: list[float],
+        leading_silence_seconds: float = 0,
+        trailing_silence_seconds: float = 0,
+    ) -> Path:
+        """Publish speech with configurable opening, internal, and closing timing."""
+        if not texts:
+            raise AudioError("No speech segments were provided")
+        if len(pauses_seconds) != len(texts) - 1:
+            raise AudioError("Audio pause count must be one less than the segment count")
+        if (
+            len(texts) == 1
+            and leading_silence_seconds == 0
+            and trailing_silence_seconds == 0
+        ):
             return self.publish(texts[0], destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
@@ -153,9 +212,15 @@ class AudioPublisher:
                 speech_paths.append(speech_path)
             joined_path = work_dir / "joined.wav"
             converted_path = work_dir / destination.name
-            self.logger.info("Joining speech with %.2f seconds of silence", pause_seconds)
+            self.logger.info(
+                "Joining %d speech segments with configured silence", len(texts)
+            )
             self.converter.concatenate(
-                speech_paths, joined_path, pause_seconds=pause_seconds
+                speech_paths,
+                joined_path,
+                pauses_seconds=pauses_seconds,
+                leading_silence_seconds=leading_silence_seconds,
+                trailing_silence_seconds=trailing_silence_seconds,
             )
             self.logger.info("Converting speech to 8 kHz mono G.711 mu-law")
             self.converter.convert(joined_path, converted_path)

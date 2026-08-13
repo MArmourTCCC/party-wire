@@ -199,6 +199,14 @@ services:
     provider: jokeapi
     minimum_library_size: 50
     recent_exclusion_count: 10
+    # Set either text value to "" to omit that spoken segment.
+    intro_text: "Here's your joke."
+    lead_in_seconds: 0.4
+    intro_pause_seconds: 0.7
+    punchline_pause_seconds: 1.5
+    outro_text: "Thanks for calling Party Wire."
+    outro_pause_seconds: 0.8
+    closing_pause_seconds: 0.6
 ```
 
 When Piper is selected, the installer downloads `voice`. If that model cannot be provisioned, it
@@ -218,6 +226,14 @@ service account and root.
 try to add a small batch without deleting existing items. `recent_exclusion_count` controls how
 many distinct recent jokes are avoided; selection automatically reduces that window for a tiny
 library so at least one item remains playable.
+
+The remaining joke settings shape the recording without adding work to the live call. The opening
+beat prevents speech from starting immediately after answer, `intro_text` frames the service, and
+`intro_pause_seconds` separates it from the joke. `punchline_pause_seconds` applies only between a
+two-part setup and punchline. `outro_pause_seconds` separates the joke from `outro_text`, while
+`closing_pause_seconds` leaves a short tail before Asterisk hangs up. Every duration is in seconds
+and accepts decimals from 0 through 10. Set `intro_text` or `outro_text` to an empty string to omit
+that phrase.
 
 ## CLI
 
@@ -254,9 +270,11 @@ SoX. Its output ends at the time lead-in because the Asterisk dialplan supplies 
 For jokes, the first explicit `--refresh` fetches provider-filtered candidates, applies the local
 safety filter, deduplicates normalized text, and generates missing audio. It attempts to reach at
 least 50 accepted items with the example configuration. Plain `partywire jokes` performs only local
-maintenance and never calls the provider. Joke `--text-only` previews a local item without recording
-a telephone play. `list`, `disable`, and `enable` provide manual review controls; IDs may be entered
-with or without leading zeroes.
+maintenance, audits enabled library items against the current safety policy, and never calls the
+provider. It also regenerates audio whose saved render profile differs from the current pacing or
+TTS configuration. Joke `--text-only` previews a local item without recording a telephone play.
+`list`, `disable`, and `enable` provide manual review controls; IDs may be entered with or without
+leading zeroes.
 
 Example joke preview:
 
@@ -282,10 +300,21 @@ the provider changes the source ID. These layers reduce risk but cannot guarante
 joke is suitable for every family. Review `partywire jokes list` after imports and disable anything
 you do not want callers to hear.
 
+Maintenance and refresh operations re-audit already-imported enabled jokes. Items newly rejected by
+an updated local policy are disabled rather than deleted, so the decision remains visible in
+`partywire jokes list`. This is important when safety rules improve after content has already been
+generated. It does not affect play history or manually disabled items.
+
 Each accepted item is rendered once under `/opt/partywire/audio/generated/jokes`. Two-part jokes are
-synthesized as separate setup and punchline segments, joined with 1.35 seconds of silence, then sent
-through the same atomic SoX publisher weather uses. Failed synthesis or conversion leaves any
-known-good destination untouched. One-line jokes use the normal one-segment publisher.
+synthesized as separate intro, setup, punchline, and optional outro segments. SoX joins them using
+the configured opening, internal, and closing silence before the same atomic telephone conversion
+weather uses. One-line jokes omit the setup/punchline split but retain the configured framing.
+Failed synthesis or conversion leaves any known-good destination untouched.
+
+The library stores a render-profile hash with every generated file. Changing a pacing value,
+intro/outro text, TTS provider, voice, speaking rate, or Piper length scale marks enabled audio as
+outdated. The next `partywire jokes` or refresh regenerates those files atomically; no manual deletion
+is needed.
 
 ## Asterisk integration
 
@@ -389,6 +418,17 @@ Call 611 twice after the refresh. With more than one playable item, the recent-h
 normally returns a different joke on the second call. Disconnecting Internet access afterward does
 not affect calls; only later refresh attempts need the provider.
 
+After changing only joke pacing or intro/outro text, no provider refresh is required:
+
+```bash
+sudo vi /opt/partywire/config/services.yaml
+sudo -u partywire /opt/partywire/bin/partywire jokes
+```
+
+That local maintenance run migrates an older library schema safely, audits existing items, and
+regenerates only enabled audio with an outdated render profile. Calls continue using complete old
+files until each atomic replacement succeeds.
+
 ## Upgrading an existing eSpeak installation
 
 Older Party Wire versions tracked `config/services.yaml`. Migrate it once before pulling the version
@@ -475,6 +515,8 @@ sudo journalctl -u partywire-jokes.service -n 100 --no-pager
   exits nonzero so systemd records the failure, while extension 611 remains fully operational.
 - A disabled or audio-missing joke is never selected. If nothing is playable, callers receive the
   pre-generated unavailable prompt.
+- Existing jokes rejected by a newer safety policy are disabled during maintenance or refresh, not
+  deleted. Audio regeneration failures preserve the last complete file and remain pending for retry.
 - SQLite serializes selection updates, so concurrent calls cannot corrupt play counts or history.
 
 Application logs are in `/opt/partywire/logs/partywire.log`; systemd also captures console output.

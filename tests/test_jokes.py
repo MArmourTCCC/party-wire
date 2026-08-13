@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from partywire.config import ConfigurationError
 from partywire.content import ContentItem, ContentLibrary
 from partywire.services.jokes import (
     JokesService,
@@ -46,7 +48,7 @@ def _ready(library: ContentLibrary, audio_dir: Path, item: ContentItem) -> None:
     filename = f"{item.id:06d}.ulaw"
     audio_dir.mkdir(parents=True, exist_ok=True)
     (audio_dir / filename).write_bytes(b"audio")
-    library.set_audio_filename("jokes", item.id, filename)
+    library.set_audio_filename("jokes", item.id, filename, audio_hash="test-profile")
 
 
 def test_normalization_and_hash_ignore_whitespace_and_smart_punctuation() -> None:
@@ -76,12 +78,62 @@ def test_library_deduplicates_same_content_from_different_source_ids(tmp_path: P
     assert library.stats("jokes").total == 1
 
 
+def test_existing_library_schema_is_migrated_without_losing_content(tmp_path: Path) -> None:
+    path = tmp_path / "library.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE content_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                service TEXT NOT NULL,
+                source TEXT NOT NULL,
+                source_id TEXT,
+                setup TEXT,
+                punchline TEXT,
+                full_text TEXT NOT NULL,
+                category TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                audio_filename TEXT,
+                content_hash TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                last_played_at REAL,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (service, content_hash)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO content_items
+                (service, source, full_text, category, content_hash, created_at, updated_at)
+            VALUES ('jokes', 'test', 'Existing joke', 'Pun', 'hash', 1, 1)
+            """
+        )
+
+    library = ContentLibrary(path)
+    assert library.list_items("jokes")[0].audio_hash is None
+    library.initialize()
+
+    items = library.list_items("jokes")
+    assert len(items) == 1
+    assert items[0].full_text == "Existing joke"
+    assert items[0].audio_hash is None
+
+
 @pytest.mark.parametrize(
     ("text", "category", "flags"),
     [
         ("A joke about beer", "Pun", {}),
         ("A harmless sentence", "Political", {}),
         ("A harmless sentence", "Pun", {"explicit": True}),
+        ("Two guys walked into a bar. The third ducked.", "Pun", {}),
+        ("I bought shoes from a drug dealer.", "Pun", {}),
+        ("A joke about trickle down economics.", "Pun", {}),
+        ("He was killed by a falling pumpkin.", "Misc", {}),
+        ("Here is a graph of my past relationships.", "Pun", {}),
+        ("Two peanuts were walking. One was assaulted.", "Pun", {}),
+        ("The exorcist missed a payment and was repossessed.", "Pun", {}),
     ],
 )
 def test_local_safety_filter_rejects_prohibited_content(
@@ -107,7 +159,8 @@ def test_candidate_parsing_and_setup_punchline_formatting() -> None:
         setup=candidate.setup, punchline=candidate.punchline,
         full_text=candidate.full_text, category="Pun", enabled=True,
         audio_filename="000001.ulaw", content_hash=candidate.content_hash,
-        created_at=0, updated_at=0, last_played_at=None, play_count=0,
+        audio_hash="profile", created_at=0, updated_at=0,
+        last_played_at=None, play_count=0,
     )
     assert format_joke(item) == (
         "Why did the bicycle fall over?\n\nBecause it was two tired."
@@ -261,6 +314,9 @@ class FailingPublisher:
     def publish(self, text: str, destination: Path) -> Path:
         raise RuntimeError("TTS failed")
 
+    def publish_sequence(self, *args, **kwargs) -> Path:
+        raise RuntimeError("TTS failed")
+
 
 class BatchProvider:
     def __init__(self) -> None:
@@ -293,14 +349,31 @@ class BatchProvider:
 
 
 class WritingPublisher:
+    def __init__(self) -> None:
+        self.sequences: list[dict[str, object]] = []
+
     def publish(self, text: str, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(b"ulaw")
         return destination
 
-    def publish_segments(
-        self, texts: list[str], destination: Path, *, pause_seconds: float
+    def publish_sequence(
+        self,
+        texts: list[str],
+        destination: Path,
+        *,
+        pauses_seconds: list[float],
+        leading_silence_seconds: float,
+        trailing_silence_seconds: float,
     ) -> Path:
+        self.sequences.append(
+            {
+                "texts": texts,
+                "pauses": pauses_seconds,
+                "leading": leading_silence_seconds,
+                "trailing": trailing_silence_seconds,
+            }
+        )
         return self.publish(" ".join(texts), destination)
 
 
@@ -322,10 +395,6 @@ def test_initial_refresh_populates_configured_minimum_and_generates_audio(
     assert provider.calls == 5
     assert library.stats("jokes").audio_ready == 50
     assert len(list((app_config.system.audio_dir / "jokes").glob("*.ulaw"))) == 50
-
-    def publish_segments(self, texts: list[str], destination: Path, *, pause_seconds: float):
-        raise RuntimeError("TTS failed")
-
 
 def test_api_failure_preserves_existing_library_and_audio(app_config, tmp_path: Path) -> None:
     library = ContentLibrary(tmp_path / "library.sqlite3")
@@ -368,11 +437,117 @@ def test_asterisk_playback_path_is_extensionless_and_validated() -> None:
     item = ContentItem(
         id=23, service="jokes", source="test", source_id=None, setup=None,
         punchline=None, full_text="Joke", category="Pun", enabled=True,
-        audio_filename="000023.ulaw", content_hash="hash", created_at=0,
-        updated_at=0, last_played_at=None, play_count=0,
+        audio_filename="000023.ulaw", content_hash="hash", audio_hash="profile",
+        created_at=0, updated_at=0, last_played_at=None, play_count=0,
     )
     assert asterisk_playback_path(item) == "partywire/jokes/000023"
 
     unsafe = ContentItem(**{**item.__dict__, "audio_filename": "../weather.ulaw"})
     with pytest.raises(ValueError, match="unsafe"):
         asterisk_playback_path(unsafe)
+
+
+def test_joke_audio_sequence_uses_configurable_intro_punchline_and_outro(
+    app_config, tmp_path: Path
+) -> None:
+    app_config.services["jokes"].update(
+        {
+            "intro_text": "Here's your Party Wire joke.",
+            "lead_in_seconds": 0.4,
+            "intro_pause_seconds": 0.7,
+            "punchline_pause_seconds": 1.8,
+            "outro_text": "Thanks for calling Party Wire.",
+            "outro_pause_seconds": 0.9,
+            "closing_pause_seconds": 0.6,
+        }
+    )
+    library = ContentLibrary(tmp_path / "library.sqlite3")
+    library.initialize()
+    _add_joke(
+        library,
+        "Why did it cross? To reach the other side.",
+        setup="Why did it cross?",
+        punchline="To reach the other side.",
+    )
+    publisher = WritingPublisher()
+    service = JokesService(
+        app_config,
+        publisher,
+        logging.getLogger("test.jokes"),
+        provider=FailingProvider(),
+        library=library,
+    )
+
+    result = service.maintain()
+
+    assert result.success is True
+    assert publisher.sequences == [
+        {
+            "texts": [
+                "Here's your Party Wire joke.",
+                "Why did it cross?",
+                "To reach the other side.",
+                "Thanks for calling Party Wire.",
+            ],
+            "pauses": [0.7, 1.8, 0.9],
+            "leading": 0.4,
+            "trailing": 0.6,
+        }
+    ]
+
+
+def test_joke_pacing_configuration_rejects_invalid_duration(app_config) -> None:
+    app_config.services["jokes"]["punchline_pause_seconds"] = "a while"
+
+    with pytest.raises(
+        ConfigurationError,
+        match="services.jokes.punchline_pause_seconds must be numeric",
+    ):
+        JokesService(app_config, None, logging.getLogger("test.jokes"))
+
+
+def test_changed_pacing_profile_regenerates_existing_audio(app_config, tmp_path: Path) -> None:
+    library = ContentLibrary(tmp_path / "library.sqlite3")
+    library.initialize()
+    item = _add_joke(library, "A safe local joke.")
+    _ready(library, app_config.system.audio_dir / "jokes", item)
+    (app_config.system.audio_dir / "jokes-unavailable.ulaw").write_bytes(b"prompt")
+    publisher = WritingPublisher()
+    app_config.services["jokes"]["closing_pause_seconds"] = 0.8
+    service = JokesService(
+        app_config,
+        publisher,
+        logging.getLogger("test.jokes"),
+        provider=FailingProvider(),
+        library=library,
+    )
+
+    result = service.maintain()
+
+    assert result.generated == 1
+    assert len(publisher.sequences) == 1
+    assert library.list_items("jokes")[0].audio_hash != "test-profile"
+
+
+def test_maintenance_disables_existing_items_that_fail_current_safety_policy(
+    app_config, tmp_path: Path
+) -> None:
+    library = ContentLibrary(tmp_path / "library.sqlite3")
+    library.initialize()
+    safe = _add_joke(library, "Why did the river save? It had two banks.")
+    unsafe = _add_joke(library, "Two guys walked into a bar. The third ducked.")
+    publisher = WritingPublisher()
+    service = JokesService(
+        app_config,
+        publisher,
+        logging.getLogger("test.jokes"),
+        provider=FailingProvider(),
+        library=library,
+    )
+
+    result = service.maintain()
+    items = {item.id: item for item in library.list_items("jokes")}
+
+    assert result.disabled_by_audit == 1
+    assert items[safe.id].enabled is True
+    assert items[unsafe.id].enabled is False
