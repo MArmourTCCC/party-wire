@@ -317,6 +317,9 @@ class FailingPublisher:
     def publish_sequence(self, *args, **kwargs) -> Path:
         raise RuntimeError("TTS failed")
 
+    def prepare_speech(self, text: str, destination: Path, *, label: str) -> Path:
+        raise RuntimeError("TTS failed")
+
 
 class BatchProvider:
     def __init__(self) -> None:
@@ -351,6 +354,7 @@ class BatchProvider:
 class WritingPublisher:
     def __init__(self) -> None:
         self.sequences: list[dict[str, object]] = []
+        self.prepared: list[tuple[str, str, Path]] = []
 
     def publish(self, text: str, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -365,6 +369,7 @@ class WritingPublisher:
         pauses_seconds: list[float],
         leading_silence_seconds: float,
         trailing_silence_seconds: float,
+        prepared_segments: dict[int, Path] | None = None,
     ) -> Path:
         self.sequences.append(
             {
@@ -372,9 +377,16 @@ class WritingPublisher:
                 "pauses": pauses_seconds,
                 "leading": leading_silence_seconds,
                 "trailing": trailing_silence_seconds,
+                "prepared": prepared_segments or {},
             }
         )
         return self.publish(" ".join(texts), destination)
+
+    def prepare_speech(self, text: str, destination: Path, *, label: str) -> Path:
+        self.prepared.append((label, text, destination))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"RIFF\x00\x00\x00\x00WAVEprepared")
+        return destination
 
 
 def test_initial_refresh_populates_configured_minimum_and_generates_audio(
@@ -395,6 +407,14 @@ def test_initial_refresh_populates_configured_minimum_and_generates_audio(
     assert provider.calls == 5
     assert library.stats("jokes").audio_ready == 50
     assert len(list((app_config.system.audio_dir / "jokes").glob("*.ulaw"))) == 50
+    assert [(label, text) for label, text, _ in service.publisher.prepared] == [
+        ("intro", "Here's your joke."),
+        ("outro", "Thanks for calling Party Wire."),
+    ]
+    assert all(
+        set(sequence["prepared"]) == {0, 2}
+        for sequence in service.publisher.sequences
+    )
 
 def test_api_failure_preserves_existing_library_and_audio(app_config, tmp_path: Path) -> None:
     library = ContentLibrary(tmp_path / "library.sqlite3")
@@ -492,6 +512,10 @@ def test_joke_audio_sequence_uses_configurable_intro_punchline_and_outro(
             "pauses": [0.7, 1.8, 0.9],
             "leading": 0.4,
             "trailing": 0.6,
+            "prepared": {
+                0: publisher.prepared[0][2],
+                3: publisher.prepared[1][2],
+            },
         }
     ]
 
@@ -504,6 +528,27 @@ def test_joke_pacing_configuration_rejects_invalid_duration(app_config) -> None:
         match="services.jokes.punchline_pause_seconds must be numeric",
     ):
         JokesService(app_config, None, logging.getLogger("test.jokes"))
+
+
+def test_prompt_cache_depends_on_text_and_voice_but_not_pause_timing(
+    app_config,
+) -> None:
+    service = JokesService(app_config, None, logging.getLogger("test.jokes"))
+    original = service._prompt_cache_path(service.intro_text)
+
+    app_config.services["jokes"]["punchline_pause_seconds"] = 2.5
+    timing_change = JokesService(
+        app_config, None, logging.getLogger("test.jokes")
+    )._prompt_cache_path(service.intro_text)
+    app_config.services["jokes"]["intro_text"] = "A different introduction."
+    text_change_service = JokesService(
+        app_config, None, logging.getLogger("test.jokes")
+    )
+
+    assert timing_change == original
+    assert text_change_service._prompt_cache_path(
+        text_change_service.intro_text
+    ) != original
 
 
 def test_changed_pacing_profile_regenerates_existing_audio(app_config, tmp_path: Path) -> None:
