@@ -3,23 +3,28 @@
 Party Wire is a small framework for building telephone information and entertainment services
 behind Asterisk. Services turn local or external data into concise, telephone-ready announcements
 that can be reached from SIP phones, analog adapters, PBXs, or any other endpoint Asterisk supports.
-The built-in services provide local weather/time, Dial-a-Joke, and Dial-a-Story. Party Wire is intentionally a
-simple command-line application with scheduled refreshes, not a daemon or web service.
+The built-in services provide local weather/time, Dial-a-Joke, Dial-a-Story, and Kids Podcast Line.
+Party Wire is intentionally a simple command-line application with scheduled refreshes, not a
+daemon or web service.
 
-Party Wire supports three deliberately small service patterns:
+Party Wire uses four deliberately small service patterns:
 
 ```text
-Scheduled announcement (weather):
-timer -> API -> TTS -> one current audio file -> Playback()
+Weather
+API -> generated scheduled announcement
 
-Short content library (jokes):
-weekly refresh -> API -> local SQLite library -> one pre-generated file per item
-caller -> Asterisk -> local AGI selector -> existing audio -> Playback()
+Dial-a-Joke
+short vetted content -> pre-generated TTS library
 
-Long-form media library (stories):
-weekly/manual import -> public-domain catalog -> prerecorded audio -> preprocess once
-caller -> Asterisk -> local AGI selector -> intro + existing story -> Playback()
+Dial-a-Story
+public-domain prerecorded media -> permanent local library
+
+Kids Podcast Line
+RSS -> bounded local cache -> preprocessed episodic media
 ```
+
+All four patterns keep the same call-time rule: a live telephone call performs no Internet access,
+download, TTS generation, media transcoding, or slow metadata work.
 
 The weather production call path is:
 
@@ -47,6 +52,12 @@ manually approved LibriVox children's collections. Discovery, downloading, norma
 TTS occur only during refresh. Extension 612 performs two local `Playback()` operations: a short
 pre-generated title introduction and the long telephone-ready story.
 
+Kids Podcast Line follows the same local-call rule for long-form, publisher-owned episodic media.
+A daily refresh reads approved RSS feeds, downloads only a small number of recent episodes,
+converts them once with the shared FFmpeg/SoX pipeline, generates short title intros with Party
+Wire's local TTS provider, and maintains a bounded cache. Extension 613 only selects and plays those
+prepared local files.
+
 ## Layout
 
 ```text
@@ -58,22 +69,26 @@ pre-generated title introduction and the long telephone-ready story.
 ├── cache/jokes/library.sqlite3  content metadata and play history
 ├── cache/jokes/prompt-audio/  reusable synthesized intro/outro WAVs
 ├── cache/stories/library.sqlite3  story metadata and play history
+├── cache/podcasts/library.sqlite3  episode metadata and play history
 ├── media/stories/source/      optional retained compressed originals
-├── audio/generated/           weather.ulaw and jokes-unavailable.ulaw
+├── media/podcasts/<show>/source/  optional retained compressed source audio
+├── audio/generated/           shared announcements, fallbacks, and podcast menu
 ├── audio/generated/jokes/     one generated .ulaw file per joke
 ├── audio/generated/stories/   telephone-ready stories and short intros
+├── audio/generated/podcasts/<show>/  telephone-ready episodes and intros/
 ├── audio/static/              future reusable recorded prompts
 ├── voices/                    downloaded local Piper voice models
 ├── logs/partywire.log         application log
 ├── bin/partywire              command-line launcher
-├── systemd/                   weather, joke, and story refresh units/timers
-├── asterisk/                  extensions 610, 611, and 612 dialplan example
+├── systemd/                   weather, joke, story, and podcast units/timers
+├── asterisk/                  extensions 610 through 619 dialplan example
 ├── scripts/install.sh         repeatable Debian setup
 └── tests/                     offline pytest suite
 ```
 
 Application code and configuration stay root-owned. The unprivileged `partywire` account owns only
-`cache`, `audio`, `voices`, and `logs`. The installer creates this read-only Asterisk sound link:
+`cache`, `audio`, `media`, `voices`, and `logs`. The installer creates this read-only Asterisk sound
+link:
 
 ```text
 /var/lib/asterisk/sounds/partywire -> /opt/partywire/audio/generated
@@ -84,10 +99,12 @@ That lets the timer replace `/opt/partywire/audio/generated/weather.ulaw` while 
 The installer preserves the Asterisk sound directory's existing ownership and does not assume that
 Asterisk runs under a Unix account named `asterisk`.
 
-The Asterisk process needs to update only joke and story selection history. The installer detects its runtime
+The Asterisk process needs to update only joke, story, and podcast selection history. The installer detects its runtime
 account (or accepts `ASTERISK_USER=account`) and grants that account an ACL on
-`/opt/partywire/cache/jokes` and `/opt/partywire/cache/stories`, plus read access to the active configuration. It does not make any
-directory world-writable, add Asterisk to a broad group, or let Asterisk run imports, TTS, or SoX.
+`/opt/partywire/cache/jokes`, `/opt/partywire/cache/stories`, and
+`/opt/partywire/cache/podcasts`, plus read access to the active configuration. It does not make any
+directory world-writable, add Asterisk to a broad group, or let Asterisk run imports, TTS, SoX, or
+FFmpeg.
 
 ## Why Piper, FFmpeg, and SoX?
 
@@ -107,6 +124,10 @@ is directly playable by Asterisk as a `.ulaw` sound and avoids call-time transco
 For long-form stories, FFmpeg first decodes provider MP3/OGG/M4A media to PCM WAV because it handles
 real-world compressed files more reliably than SoX's optional format decoders. SoX then performs
 the final normalization and telephone-format conversion. Both operations occur only during import.
+
+Podcasts reuse that same long-form FFmpeg/SoX pipeline for formats such as MP3 and AAC/M4A. A
+successful decode validates the downloaded media before atomic publication; no decoder or
+transcoder runs after a caller dials.
 
 ## Debian installation
 
@@ -144,9 +165,9 @@ The safe-to-rerun installer performs these operations:
 4. Creates `/opt/partywire/venv` and installs `requirements.txt` there.
 5. Downloads the `en_US-lessac-medium` Piper voice if it is not already installed.
 6. Applies narrow runtime directory ownership.
-7. Installs the weather and joke systemd units and enables configured timers.
-8. Detects the Asterisk runtime account and grants a narrow joke-state ACL.
-9. Generates the short joke-unavailable prompt without importing network content.
+7. Installs the weather, joke, story, and podcast systemd units and enables configured timers.
+8. Detects the Asterisk runtime account and grants narrow selector-state ACLs.
+9. Generates short unavailable prompts without importing stories or podcast episodes.
 10. Links the generated sound directory into Asterisk's sounds tree.
 
 The default Asterisk sounds path is `/var/lib/asterisk/sounds`. If an installation uses a different
@@ -243,6 +264,25 @@ services:
     keep_source_audio: false
     title_blacklist: []
     author_blacklist: []
+
+  podcasts:
+    enabled: true
+    recent_exclusion_count: 5
+    default_show: wow-in-the-world
+    shows:
+      wow-in-the-world:
+        enabled: true
+        name: Wow in the World
+        menu_digit: 1
+        direct_extension: 614
+        feed_url: https://rss.art19.com/wow-in-the-world
+        cache_episode_count: 10
+        keep_source_audio: false
+        max_media_bytes: 250000000
+        include_title_patterns:
+          - ".*"
+        exclude_title_patterns:
+          - "^Trailer"
 ```
 
 When Piper is selected, the installer downloads `voice`. If that model cannot be provisioned, it
@@ -291,6 +331,23 @@ two-part setup and punchline. `outro_pause_seconds` separates the joke from `out
 and accepts decimals from 0 through 10. Set `intro_text` or `outro_text` to an empty string to omit
 that phrase.
 
+`services.podcasts.shows` is an allowlist: callers cannot supply a feed or media URL. The initial
+approved show is Wow in the World. `cache_episode_count` bounds locally playable episodes and
+`recent_exclusion_count` controls telephone variety. Include/exclude patterns are generic regular
+expressions applied to RSS titles; the example accepts the show's normal formats while excluding
+titles beginning with “Trailer.” Review a feed before approving another show rather than adding
+brittle show-specific logic to the core parser.
+
+`menu_digit` assigns the one-digit choice announced on extension 613. `direct_extension` assigns a
+rotary-safe route from 614 through 619. With one enabled show, 613 skips the menu and starts that
+show immediately. With multiple enabled shows, every show must have a unique menu digit and direct
+extension; Party Wire generates a local prompt such as “For Wow in the World, dial 1.”
+
+`keep_source_audio: false` is the storage-friendly default. After a successful transcode, Party Wire
+deletes the compressed download and retains only telephone-ready mu-law audio. Mu-law uses roughly
+480 KB per minute, so a 25-minute episode is about 12 MB. Keeping compressed originals can make
+future reprocessing easier but consumes that source space in addition to the larger mu-law cache.
+
 ## CLI
 
 Normal manual generation should run as the same account as systemd:
@@ -312,6 +369,15 @@ sudo -u partywire /opt/partywire/bin/partywire stories info 4
 sudo -u partywire /opt/partywire/bin/partywire stories disable 4
 sudo -u partywire /opt/partywire/bin/partywire stories enable 4
 sudo -u partywire /opt/partywire/bin/partywire stories play-next
+sudo -u partywire /opt/partywire/bin/partywire podcasts refresh wow-in-the-world --limit 2
+sudo -u partywire /opt/partywire/bin/partywire podcasts refresh
+sudo -u partywire /opt/partywire/bin/partywire podcasts list
+sudo -u partywire /opt/partywire/bin/partywire podcasts status
+sudo -u partywire /opt/partywire/bin/partywire podcasts episodes wow-in-the-world
+sudo -u partywire /opt/partywire/bin/partywire podcasts info wow-in-the-world EPISODE_ID
+sudo -u partywire /opt/partywire/bin/partywire podcasts disable wow-in-the-world EPISODE_ID
+sudo -u partywire /opt/partywire/bin/partywire podcasts enable wow-in-the-world EPISODE_ID
+sudo -u partywire /opt/partywire/bin/partywire podcasts next wow-in-the-world
 /opt/partywire/bin/partywire list
 /opt/partywire/bin/partywire status
 ```
@@ -346,6 +412,14 @@ Why did the bicycle fall over?
 
 Because it was two tired.
 ```
+
+The first podcast refresh considers only the newest configured cache window, applies title filters,
+and downloads up to ten playable episodes with the example settings. `--limit 2` is the recommended
+first Raspberry Pi test: it caps newly processed episodes without changing the permanent cache size.
+Later refreshes skip unchanged prepared episodes, add newly published items, and evict the oldest
+cached episodes above the configured limit. A feed failure leaves the current cache untouched and
+exits nonzero for systemd. `podcasts next` performs no network work; it selects local content and
+prints the intro and episode paths that Asterisk would receive.
 
 ## Dial-a-Joke content library and safety
 
@@ -414,10 +488,56 @@ Party Wire also validates each raw file against the catalog duration at 8,000 by
 A truncated decoder output is not considered playable, even if the decoder returned success. A
 later refresh repairs such a file atomically rather than skipping it as an existing duplicate.
 
+## Kids Podcast Line: RSS episodic media
+
+Podcast media is copyrighted publisher content, so Party Wire treats it as a private household
+player rather than a permanent mirror or redistribution service. The publisher's RSS feed remains
+the source of truth, the local cache is deliberately bounded, and no HTTP media server is exposed.
+The refresh architecture is:
+
+```text
+partywire-podcasts.timer (daily)
+            |
+            v
+approved RSS feed -> metadata/filtering -> streamed download -> FFmpeg/SoX
+                                                        |          |
+                                                        |          v
+                                                        |    episode.ulaw
+                                                        v
+                                               local TTS title intro
+                                                        |
+                                                        v
+caller -> Asterisk -> local SQLite selector -> Playback(intro) -> Playback(episode)
+```
+
+Party Wire records each episode's stable ID, preferred RSS GUID, title, publication time,
+description, source/enclosure URLs, MIME type, duration, explicit marker, image URL, local filenames,
+content hash, enabled state, download/play timestamps, and play count. If the publisher omits a GUID,
+the enclosure URL is the fallback identity; a title alone is never considered unique. Malformed
+entries are skipped individually instead of aborting the feed.
+
+Network work has connect/read timeouts, five-redirect limits, an 8 MB feed ceiling, and a configurable
+per-episode download ceiling (250 MB by default). Downloads stream to a temporary file and are
+deleted after interruption or failure. FFmpeg must decode the complete source successfully before
+Party Wire atomically replaces an episode's known-good `.ulaw`. Intros are separate small files, so
+a corrected title or TTS setting never forces reprocessing of a long episode.
+
+The local selector considers only enabled episodes whose intro and episode files both exist. It
+excludes the last several distinct choices while preserving a candidate for tiny caches, prefers the
+lowest play count, randomly breaks ties, and commits history in one SQLite transaction. One cached
+episode is replayed rather than failing. Version one always starts at the beginning; resume position
+is intentionally not implemented.
+
+To approve another normal RSS podcast later, add a new entry beneath `shows` with a lowercase slug,
+display name, unique `menu_digit`, unique `direct_extension`, HTTPS feed URL, cache size, and title
+filters. The parser, downloader, database, transcoder, CLI, menu, and selector are show-generic. Do
+not expose a caller-entered feed or enclosure URL.
+
 ## Asterisk integration
 
-The repository uses extension `610` for weather, `611` for Dial-a-Joke, and `612` for Dial-a-Story. Change them to
-extension appropriate for your dialplan.
+The repository uses extension `610` for Weather, `611` for Dial-a-Joke, `612` for Dial-a-Story,
+and `613` for Kids Podcast Line. Podcast direct routes use `614` through `619`; change the whole
+reserved range if those extensions conflict with your dialplan.
 
 Install the supplied context:
 
@@ -467,6 +587,25 @@ exten => 612,1,Answer()
  same => n,Hangup()
  same => n(unavailable),Playback(partywire/stories-unavailable)
  same => n,Hangup()
+
+exten => 613,1,Answer()
+ same => n,AGI(/opt/partywire/bin/partywire-podcast-agi)
+ same => n,GotoIf($["${PARTYWIRE_PODCAST_MENU}" = ""]?selected:menu)
+ same => n(menu),Read(PARTYWIRE_PODCAST_SELECTION,${PARTYWIRE_PODCAST_MENU},1,,2,8)
+ same => n,GotoIf($["${PARTYWIRE_PODCAST_SELECTION}" = ""]?unavailable)
+ same => n,AGI(/opt/partywire/bin/partywire-podcast-agi,digit:${PARTYWIRE_PODCAST_SELECTION})
+ same => n(selected),GotoIf($["${PARTYWIRE_PODCAST_EPISODE}" = ""]?unavailable)
+ same => n(playback),Playback(${PARTYWIRE_PODCAST_INTRO})
+ same => n,Playback(${PARTYWIRE_PODCAST_EPISODE})
+ same => n,Hangup()
+ same => n(unavailable),Playback(partywire/podcasts-unavailable)
+ same => n,Hangup()
+
+exten => _61[4-9],1,Answer()
+ same => n,AGI(/opt/partywire/bin/partywire-podcast-agi,extension:${EXTEN})
+ same => n,GotoIf($["${PARTYWIRE_PODCAST_EPISODE}" = ""]?unavailable)
+ same => n,Goto(613,playback)
+ same => n(unavailable),Goto(613,unavailable)
 ```
 
 `SayUnixTime` evaluates `${EPOCH}` when the call reaches that priority, so the hour and minute are
@@ -501,6 +640,19 @@ sets `PARTYWIRE_STORY_INTRO` when a generated intro exists, validates the numeri
 before setting `PARTYWIRE_STORY`, and sets `PARTYWIRE_STORY_OUTRO` only when the shared ending is
 enabled and present. Normal Asterisk `Playback()` stops reading when the caller hangs up. If nothing
 is playable, the static generated unavailable prompt is used.
+
+The podcast AGI is equally narrow. It accepts only a configured menu digit, direct extension, or
+enabled show ID, reads local SQLite metadata, records the selection, and sets the local menu, intro,
+episode, and title variables. It never instantiates a feed or download client, contacts the
+publisher, starts FFmpeg/SoX, or invokes TTS. Asterisk's normal `Playback()` stops as soon as the
+channel hangs up; Party Wire does not spawn a detached decoder.
+
+Touch-tone selection on 613 uses Asterisk's `Read()` application. A rotary phone can also use the
+one-digit menu only when its FXS interface or pulse-to-tone adapter reports post-answer pulses to
+Asterisk as digits. That capability varies by hardware and configuration; Party Wire cannot recover
+loop-disconnect pulses that never reach Asterisk. The per-show 614–619 routes are therefore the
+guaranteed rotary path: hang up and dial the show's full direct extension, exactly as the phone
+already dialed 613. Test both paths on the actual phone and adapter before relying on the menu.
 
 ## Adding Dial-a-Joke to an existing installation
 
@@ -568,6 +720,42 @@ sudo asterisk -rx "dialplan show 612@partywire-services"
 Review the imported titles and use `stories info`, `disable`, and `enable` before treating the
 library as family-approved. Call 612 twice to verify different local selections. Disconnecting the
 network afterward will not affect story calls.
+
+## Adding Kids Podcast Line to `/opt/partywire`
+
+The deployment configuration is ignored by Git and is never overwritten. Pull the update, compare
+`config/services.example.yaml`, and add the `services.podcasts` block shown above to the existing
+`/opt/partywire/config/services.yaml`. Preserve all existing service settings.
+
+```bash
+cd /opt/partywire
+sudo git pull
+sudo vi /opt/partywire/config/services.yaml
+sudo ./scripts/install.sh
+sudo install -m 0644 /opt/partywire/asterisk/extensions_partywire.conf \
+  /etc/asterisk/extensions_partywire.conf
+```
+
+The installer adds FFmpeg/feedparser, secure runtime directories, the AGI, unavailable prompt, and
+daily systemd timer, but intentionally downloads no episodes. Start with two episodes:
+
+```bash
+sudo -u partywire /opt/partywire/bin/partywire \
+  podcasts refresh wow-in-the-world --limit 2
+/opt/partywire/bin/partywire podcasts status
+/opt/partywire/bin/partywire podcasts episodes wow-in-the-world
+sudo asterisk -rx "dialplan reload"
+sudo asterisk -rx "dialplan show 613@partywire-services"
+```
+
+Call 613 twice. With two playable items it should normally select a different episode on the second
+call. Then disconnect Internet access and call again: both the generated intro and full episode must
+still play locally. Once the small test succeeds, populate the full configured cache:
+
+```bash
+sudo -u partywire /opt/partywire/bin/partywire podcasts refresh wow-in-the-world
+sudo systemctl status partywire-podcasts.timer --no-pager
+```
 
 ## Upgrading an existing eSpeak installation
 
@@ -651,6 +839,16 @@ sudo systemctl start partywire-stories.service
 sudo journalctl -u partywire-stories.service -n 100 --no-pager
 ```
 
+Kids Podcast Line polls approved feeds daily with a randomized delay. Manual starts use the same
+unprivileged account and are safe while calls use the previous cache:
+
+```bash
+sudo systemctl status partywire-podcasts.timer --no-pager
+sudo systemctl list-timers partywire-podcasts.timer --all
+sudo systemctl start partywire-podcasts.service
+sudo journalctl -u partywire-podcasts.service -n 100 --no-pager
+```
+
 ## Failure behavior
 
 - A fresh cache avoids an HTTP request.
@@ -674,15 +872,23 @@ sudo journalctl -u partywire-stories.service -n 100 --no-pager
   automatically evicted, and the live selector remains available after a refresh failure.
 - A story file whose size is inconsistent with its catalog duration is excluded from calls and
   regenerated by the next refresh.
+- RSS or media failure preserves all currently playable podcast files and exits nonzero. Partial
+  downloads and conversions remain hidden and are cleaned up; cache eviction happens only after a
+  successful feed read and never removes an episode marked as processing.
+- A disabled or missing-audio podcast episode is not selected. If no complete cached episode exists,
+  extension 613 plays the pre-generated `podcasts-unavailable.ulaw` prompt.
 
 Application logs are in `/opt/partywire/logs/partywire.log`; systemd also captures console output.
 
 ## Tests
 
-Tests never call live weather, joke, or story APIs. They use fake clients and cover code translation, spoken
-text, freshness, stale-cache fallback, configuration, joke normalization and filtering, duplicate
+Tests never call live weather, joke, story, or podcast APIs. They use fake clients and local RSS
+fixtures and cover code translation, spoken text, freshness, stale-cache fallback, configuration,
+joke normalization and filtering, duplicate
 detection, fair/recent-aware selection, play metadata, failure preservation, AGI output, and atomic
-audio publication.
+audio publication. Podcast tests additionally cover enclosure/GUID handling, malformed items,
+generic filters, bounded eviction, interrupted cleanup, failure preservation, generated intros,
+multi-show configuration, status, and local Asterisk paths.
 
 ```bash
 cd /opt/partywire
@@ -777,6 +983,28 @@ ps -eo user,comm | grep '[a]sterisk'
 getfacl /opt/partywire/cache/jokes /opt/partywire/config/services.yaml
 sudo -u asterisk /opt/partywire/bin/partywire-joke-agi </dev/null
 sudo asterisk -rx "dialplan show 611@partywire-services"
+```
+
+If extension 613 reaches the unavailable prompt, verify the cache without contacting the feed:
+
+```bash
+sudo -u partywire /opt/partywire/bin/partywire podcasts status
+sudo -u partywire /opt/partywire/bin/partywire podcasts episodes wow-in-the-world
+sudo -u partywire /opt/partywire/bin/partywire podcasts next wow-in-the-world
+ls -lh /opt/partywire/audio/generated/podcasts/wow-in-the-world/
+getfacl /opt/partywire/cache/podcasts /opt/partywire/config/services.yaml
+sudo -u asterisk /opt/partywire/bin/partywire-podcast-agi wow-in-the-world </dev/null
+sudo asterisk -rx "dialplan show 613@partywire-services"
+```
+
+For refresh failures, confirm FFmpeg and inspect both logs. Do not delete the current cache before
+diagnosing; it is intentionally preserved for offline calls.
+
+```bash
+ffmpeg -version
+sudo systemctl start partywire-podcasts.service
+sudo journalctl -u partywire-podcasts.service -n 100 --no-pager
+sudo tail -n 100 /opt/partywire/logs/partywire.log
 ```
 
 If the installer could not detect the process account, rerun it with

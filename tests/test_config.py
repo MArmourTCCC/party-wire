@@ -40,6 +40,7 @@ services:
 
     assert config.system.timezone == "America/New_York"
     assert config.system.temp_dir == tmp_path / "cache"
+    assert config.system.media_dir == config_path.parent.parent / "media"
     assert config.service("weather")["latitude"] == "40.5"
 
 
@@ -145,3 +146,25 @@ services:
     assert config.service("jokes")["provider"] == "jokeapi"
     assert config.service("jokes")["minimum_library_size"] == 50
     assert config.service("jokes")["punchline_pause_seconds"] == 1.8
+
+
+def test_loads_explicit_media_directory(tmp_path: Path) -> None:
+    config_path = tmp_path / "services.yaml"
+    config_path.write_text(
+        f"""
+system:
+  timezone: America/New_York
+  temp_dir: {tmp_path}/cache
+  audio_dir: {tmp_path}/audio
+  media_dir: {tmp_path}/source-media
+  log_dir: {tmp_path}/logs
+tts:
+  provider: espeak-ng
+services: {{}}
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path)
+
+    assert config.system.media_dir == tmp_path / "source-media"

@@ -61,3 +61,24 @@ services:
     keep_source_audio: false
     title_blacklist: []
     author_blacklist: []
+
+  podcasts:
+    enabled: true
+    recent_exclusion_count: 5
+    default_show: wow-in-the-world
+    shows:
+      wow-in-the-world:
+        enabled: true
+        name: Wow in the World
+        menu_digit: 1
+        direct_extension: 614
+        feed_url: https://rss.art19.com/wow-in-the-world
+        cache_episode_count: 10
+        # Raw mu-law audio is much larger than the downloaded source. Keep the
+        # compressed original only when local reprocessing is worth that space.
+        keep_source_audio: false
+        max_media_bytes: 250000000
+        include_title_patterns:
+          - ".*"
+        exclude_title_patterns:
+          - "^Trailer"

@@ -57,3 +57,16 @@ def test_story_agi_launcher_runs_from_project_root() -> None:
     assert "PARTYWIRE_ROOT=/opt/partywire" in launcher
     assert 'cd "$PARTYWIRE_ROOT"' in launcher
     assert 'exec "$PARTYWIRE_ROOT/venv/bin/python" -m partywire.story_agi' in launcher
+
+
+def test_installer_provisions_podcast_runtime_without_downloading_episodes() -> None:
+    installer = Path("scripts/install.sh").read_text(encoding="utf-8")
+
+    assert "ffmpeg" in installer
+    assert '"$PROJECT_DIR/cache/podcasts"' in installer
+    assert '"$PROJECT_DIR/media/podcasts"' in installer
+    assert "partywire-podcast-agi" in installer
+    assert "partywire-podcasts.service" in installer
+    assert "partywire-podcasts.timer" in installer
+    assert '"$PROJECT_DIR/bin/partywire" podcasts prepare' in installer
+    assert '"$PROJECT_DIR/bin/partywire" podcasts refresh' not in installer

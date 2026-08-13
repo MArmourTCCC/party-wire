@@ -15,6 +15,12 @@ from partywire.content import ContentLibrary
 from partywire.logging import configure_logging, service_logger
 from partywire.service import ServiceUnavailableError
 from partywire.services.jokes import JokesService, format_joke
+from partywire.services.podcasts import (
+    PodcastLibrary,
+    PodcastsService,
+    asterisk_paths,
+    podcast_settings,
+)
 from partywire.services.stories import (
     StoriesService,
     asterisk_story_paths,
@@ -80,6 +86,28 @@ def build_parser() -> argparse.ArgumentParser:
     stories_parser.add_argument("--list", action="store_true", help="list the library")
     stories_parser.add_argument("--status", action="store_true", help="show library status")
 
+    podcasts_parser = subparsers.add_parser("podcasts", help="manage the Kids Podcast Line")
+    podcast_commands = podcasts_parser.add_subparsers(dest="podcast_action", required=True)
+    podcast_commands.add_parser("list", help="list configured podcast shows")
+    refresh_parser = podcast_commands.add_parser("refresh", help="refresh RSS and local audio")
+    refresh_parser.add_argument("show_id", nargs="?", help="configured show ID")
+    refresh_parser.add_argument(
+        "--limit", type=int, default=None, help="maximum new episodes to process per show"
+    )
+    podcast_commands.add_parser("status", help="show local podcast cache status")
+    episodes_parser = podcast_commands.add_parser("episodes", help="list known show episodes")
+    episodes_parser.add_argument("show_id", help="configured show ID")
+    info_parser = podcast_commands.add_parser("info", help="show episode metadata")
+    info_parser.add_argument("show_id", help="configured show ID")
+    info_parser.add_argument("episode_id", help="episode ID")
+    for action in ("disable", "enable"):
+        action_parser = podcast_commands.add_parser(action, help=f"{action} a local episode")
+        action_parser.add_argument("show_id", help="configured show ID")
+        action_parser.add_argument("episode_id", help="episode ID")
+    next_parser = podcast_commands.add_parser("next", help="select from local cached episodes")
+    next_parser.add_argument("show_id", nargs="?", help="configured show ID")
+    podcast_commands.add_parser("prepare", help="generate local fallback and menu prompts")
+
     subparsers.add_parser("list", help="list available services")
     subparsers.add_parser("status", help="show generated audio and cache status")
     return parser
@@ -93,7 +121,58 @@ def _age_text(timestamp: float) -> str:
     if minutes < 60:
         return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
     hours = minutes // 60
-    return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    if hours < 48:
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    days = hours // 24
+    return f"{days} day{'s' if days != 1 else ''} ago"
+
+
+def print_podcast_status(config: PartyWireConfig) -> bool:
+    settings = config.services.get("podcasts", {})
+    state = "enabled" if settings.get("enabled", False) else "disabled"
+    print("Kids Podcast Line:")
+    print(f"  {state}")
+    try:
+        _, shows = podcast_settings(config)
+    except ConfigurationError as exc:
+        print(f"  invalid configuration: {exc}")
+        return False
+    podcast_library = PodcastLibrary(config.system.temp_dir / "podcasts" / "library.sqlite3")
+    ok = True
+    for show in shows.values():
+        stats = podcast_library.stats(show.id)
+        print(f"  {show.name}:")
+        print(f"    {'enabled' if show.enabled else 'disabled'}")
+        print(f"    {stats.cached} cached episode{'s' if stats.cached != 1 else ''}")
+        print(
+            f"    newest: {_age_text(stats.newest_published_at)}"
+            if stats.newest_published_at is not None else "    newest: unavailable"
+        )
+        print(
+            f"    last refresh: {_age_text(stats.last_refresh_at)}"
+            if stats.last_refresh_at is not None else "    last refresh: never"
+        )
+        print(
+            f"    last played: {_age_text(stats.last_played_at)}"
+            if stats.last_played_at is not None else "    last played: never"
+        )
+        playable = 0
+        root = config.system.audio_dir / "podcasts" / show.id
+        for episode in podcast_library.list(show.id, cached_only=True):
+            if episode.asterisk_filename and episode.intro_filename:
+                audio = root / episode.asterisk_filename
+                intro = root / episode.intro_filename
+                if (
+                    audio.is_file()
+                    and audio.stat().st_size > 0
+                    and intro.is_file()
+                    and intro.stat().st_size > 0
+                ):
+                    playable += 1
+        print(f"    audio: {'OK' if playable == stats.cached and playable > 0 else 'missing'}")
+        if settings.get("enabled", False) and show.enabled and playable == 0:
+            ok = False
+    return ok
 
 
 def print_status(config: PartyWireConfig) -> int:
@@ -179,6 +258,8 @@ def print_status(config: PartyWireConfig) -> int:
                 config.system.temp_dir / "weather.json"
             ).is_fresh(cache, max_age) else ("stale" if cache else "missing")
             print(f"Cache: {cache_state}")
+    if "podcasts" in config.services:
+        overall_ok = print_podcast_status(config) and overall_ok
     return 0 if overall_ok else 1
 
 
@@ -186,7 +267,95 @@ def list_services(config: PartyWireConfig) -> int:
     for name in SERVICE_REGISTRY:
         enabled = bool(config.services.get(name, {}).get("enabled", False))
         print(f"{name}\t{'enabled' if enabled else 'disabled'}")
+    if "podcasts" in config.services:
+        enabled = bool(config.services["podcasts"].get("enabled", False))
+        print(f"podcasts\t{'enabled' if enabled else 'disabled'}")
     return 0
+
+
+def run_podcasts(config: PartyWireConfig, args: argparse.Namespace, logger: object) -> int:
+    log = service_logger(logger, "podcasts")
+    needs_publisher = args.podcast_action in {"refresh", "prepare"}
+    publisher = None
+    if needs_publisher:
+        publisher = AudioPublisher(create_tts_provider(config.tts), SoxConverter(), log)
+    service = PodcastsService(config, publisher, log)
+    action = args.podcast_action
+    if action == "list":
+        for show in service.shows.values():
+            stats = service.library.stats(show.id)
+            print(
+                f"{show.id}\t{'enabled' if show.enabled else 'disabled'}\t"
+                f"{stats.cached} cached\t{show.name}"
+            )
+        return 0
+    if action == "refresh":
+        result = service.refresh(args.show_id, limit=args.limit)
+        print(
+            f"Shows {result.shows}; feed items {result.feed_items}; eligible {result.eligible}; "
+            f"downloaded {result.downloaded}; unchanged {result.unchanged}; "
+            f"failed {result.failed}; evicted {result.evicted}."
+        )
+        return 0 if result.success else 1
+    if action == "status":
+        return 0 if print_podcast_status(config) else 1
+    if action == "prepare":
+        service.library.initialize()
+        service.ensure_unavailable_audio()
+        menu_path = service.ensure_menu_audio()
+        print(f"Podcast fallback prompt: {service.unavailable_path}")
+        if menu_path is not None:
+            print(f"Podcast menu prompt: {menu_path}")
+        return 0
+    show = service.require_show(args.show_id)
+    if action == "episodes":
+        for episode in service.library.list(show.id):
+            state = "enabled" if episode.enabled else "disabled"
+            cache = "cached" if episode.asterisk_filename and episode.intro_filename else "pending"
+            published = (
+                time.strftime("%Y-%m-%d", time.localtime(episode.published_at))
+                if episode.published_at is not None else "unknown-date"
+            )
+            print(
+                f"{episode.id}\t{state}\t{cache}\t{published}\t"
+                f"plays={episode.play_count}\t{episode.title}"
+            )
+        return 0
+    if action == "info":
+        episode = service.library.get(show.id, args.episode_id)
+        if episode is None:
+            raise ServiceUnavailableError(f"Podcast episode {args.episode_id} was not found")
+        print(f"Show: {show.name}")
+        print(f"ID: {episode.id}")
+        print(f"Title: {episode.title}")
+        print(f"GUID: {episode.source_guid or 'unavailable'}")
+        print(f"Published: {episode.published_at or 'unavailable'}")
+        print(f"Duration: {episode.duration_seconds or 'unavailable'}")
+        print(f"Media: {episode.media_url}")
+        print(f"Enabled: {'yes' if episode.enabled else 'no'}")
+        print(f"Cached: {'yes' if episode.asterisk_filename else 'no'}")
+        print(f"Play count: {episode.play_count}")
+        return 0
+    if action in {"enable", "disable"}:
+        service.library.initialize()
+        enabled = action == "enable"
+        if not service.library.set_enabled(show.id, args.episode_id, enabled):
+            raise ServiceUnavailableError(f"Podcast episode {args.episode_id} was not found")
+        print(f"Episode {args.episode_id} {'enabled' if enabled else 'disabled'}")
+        return 0
+    if action == "next":
+        episode = service.select(show.id, record_play=True)
+        if episode is None:
+            raise ServiceUnavailableError(
+                "No playable cached podcast episode is available; run a refresh first"
+            )
+        intro, audio = asterisk_paths(show.id, episode)
+        print(f"Show: {show.name}")
+        print(f"Episode: {episode.title}")
+        print(f"Intro: {intro}")
+        print(f"Audio: {audio}")
+        return 0
+    raise ConfigurationError(f"Unsupported podcast action: {action}")
 
 
 def run_jokes(config: PartyWireConfig, args: argparse.Namespace, logger: object) -> int:
@@ -358,6 +527,8 @@ def run_service(config: PartyWireConfig, args: argparse.Namespace, logger: objec
         return run_jokes(config, args, logger)
     if args.command == "stories":
         return run_stories(config, args, logger)
+    if args.command == "podcasts":
+        return run_podcasts(config, args, logger)
     service_class = SERVICE_REGISTRY[args.command]
     log = service_logger(logger, args.command)
     publisher = None
@@ -385,11 +556,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "status":
         return print_status(config)
 
-    try:
-        logger = configure_logging(config.system.log_dir, verbose=args.verbose)
-    except OSError as exc:
-        print(f"partywire: could not initialize logging: {exc}", file=sys.stderr)
-        return 2
+    read_only_podcast = args.command == "podcasts" and args.podcast_action in {
+        "list", "status", "episodes", "info"
+    }
+    if read_only_podcast:
+        logger = logging.getLogger("partywire.read-only")
+    else:
+        try:
+            logger = configure_logging(config.system.log_dir, verbose=args.verbose)
+        except OSError as exc:
+            print(f"partywire: could not initialize logging: {exc}", file=sys.stderr)
+            return 2
 
     try:
         return run_service(config, args, logger)
