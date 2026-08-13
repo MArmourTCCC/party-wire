@@ -6,10 +6,11 @@ system:
   log_dir: /opt/partywire/logs
 
 tts:
-  # eSpeak NG is installed from Debian and needs no model download or API key.
-  provider: espeak-ng
-  voice: en-us
-  rate: 150
+  # Piper is local neural TTS. The installer downloads this model once.
+  provider: piper
+  voice: en_US-lessac-medium
+  model_dir: /opt/partywire/voices
+  length_scale: 1.0
 
 services:
   weather:

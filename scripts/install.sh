@@ -3,6 +3,7 @@ set -eu
 
 PROJECT_DIR=/opt/partywire
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PIPER_VOICE=en_US-lessac-medium
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run this installer as root: sudo $SCRIPT_DIR/scripts/install.sh" >&2
@@ -35,10 +36,21 @@ install -d -o partywire -g partywire -m 0755 \
     "$PROJECT_DIR/audio" \
     "$PROJECT_DIR/audio/generated" \
     "$PROJECT_DIR/audio/static" \
-    "$PROJECT_DIR/logs"
+    "$PROJECT_DIR/logs" \
+    "$PROJECT_DIR/voices"
 chown -R partywire:partywire \
-    "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/logs"
+    "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/logs" "$PROJECT_DIR/voices"
 chmod 0755 "$PROJECT_DIR/bin/partywire" "$PROJECT_DIR/scripts/install.sh"
+
+PIPER_MODEL=$PROJECT_DIR/voices/$PIPER_VOICE.onnx
+PIPER_CONFIG=$PIPER_MODEL.json
+if [ ! -s "$PIPER_MODEL" ] || [ ! -s "$PIPER_CONFIG" ]; then
+    echo "Downloading Piper voice: $PIPER_VOICE"
+    cd /tmp
+    runuser -u partywire -- env XDG_CACHE_HOME="$PROJECT_DIR/cache" \
+        "$PROJECT_DIR/venv/bin/python" -m piper.download_voices \
+        --data-dir "$PROJECT_DIR/voices" "$PIPER_VOICE"
+fi
 
 install -m 0644 "$PROJECT_DIR/systemd/partywire-weather.service" \
     /etc/systemd/system/partywire-weather.service

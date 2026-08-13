@@ -33,6 +33,8 @@ class TTSConfig:
     provider: str
     voice: str
     rate: int = 150
+    model_dir: Path | None = None
+    length_scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -124,10 +126,10 @@ def load_config(path: Path | str | None = None) -> PartyWireConfig:
     if missing:
         raise ConfigurationError(f"Missing system setting(s): {', '.join(missing)}")
 
-    provider = str(tts.get("provider", "espeak-ng")).lower()
-    if provider not in {"espeak", "espeak-ng"}:
+    provider = str(tts.get("provider", "piper")).lower()
+    if provider not in {"espeak", "espeak-ng", "piper"}:
         raise ConfigurationError(
-            f"Unsupported TTS provider '{provider}'. Supported providers: espeak-ng"
+            f"Unsupported TTS provider '{provider}'. Supported providers: piper, espeak-ng"
         )
     try:
         rate = int(tts.get("rate", 150))
@@ -135,6 +137,17 @@ def load_config(path: Path | str | None = None) -> PartyWireConfig:
         raise ConfigurationError("tts.rate must be an integer") from exc
     if not 80 <= rate <= 450:
         raise ConfigurationError("tts.rate must be between 80 and 450 words per minute")
+    try:
+        length_scale = float(tts.get("length_scale", 1.0))
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError("tts.length_scale must be numeric") from exc
+    if not 0.5 <= length_scale <= 2.0:
+        raise ConfigurationError("tts.length_scale must be between 0.5 and 2.0")
+    model_dir: Path | None = None
+    if provider == "piper":
+        model_dir = _absolute_path(
+            tts.get("model_dir", "/opt/partywire/voices"), "tts.model_dir"
+        )
     timezone_name = str(system["timezone"])
     try:
         ZoneInfo(timezone_name)
@@ -160,8 +173,15 @@ def load_config(path: Path | str | None = None) -> PartyWireConfig:
         ),
         tts=TTSConfig(
             provider=provider,
-            voice=str(tts.get("voice", "en-us")),
+            voice=str(
+                tts.get(
+                    "voice",
+                    "en_US-lessac-medium" if provider == "piper" else "en-us",
+                )
+            ),
             rate=rate,
+            model_dir=model_dir,
+            length_scale=length_scale,
         ),
         services=normalized_services,
         source_path=source,

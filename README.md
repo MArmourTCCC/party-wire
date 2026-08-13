@@ -12,15 +12,16 @@ The production call path is:
 partywire-weather.timer (every 5 minutes)
               |
               v
-Open-Meteo -> text -> eSpeak NG -> SoX -> weather.ulaw
+Open-Meteo -> text -> Piper -> SoX -> weather.ulaw
                                               |
                                               v
-caller -> Asterisk dialplan -> immediate Playback()
+caller -> Asterisk -> Playback() -> live SayUnixTime()
 ```
 
 Calls never wait for HTTP or speech synthesis. Weather responses are cached for five minutes, and
 the generated audio is published atomically so Asterisk sees either the complete old file or the
-complete new file. No partial announcement is exposed.
+complete new file. No partial announcement is exposed. The cached recording ends with “The current
+time is,” and Asterisk speaks the exact time only after the call is answered.
 
 ## Layout
 
@@ -31,6 +32,7 @@ complete new file. No partial announcement is exposed.
 ├── cache/weather.json         runtime API cache
 ├── audio/generated/           generated Asterisk audio
 ├── audio/static/              future reusable recorded prompts
+├── voices/                    downloaded local Piper voice models
 ├── logs/partywire.log         application log
 ├── bin/partywire              command-line launcher
 ├── systemd/                   timer and one-shot unit
@@ -40,7 +42,7 @@ complete new file. No partial announcement is exposed.
 ```
 
 Application code and configuration stay root-owned. The unprivileged `partywire` account owns only
-`cache`, `audio`, and `logs`. The installer creates this read-only Asterisk sound link:
+`cache`, `audio`, `voices`, and `logs`. The installer creates this read-only Asterisk sound link:
 
 ```text
 /var/lib/asterisk/sounds/partywire -> /opt/partywire/audio/generated
@@ -51,12 +53,18 @@ That lets the timer replace `/opt/partywire/audio/generated/weather.ulaw` while 
 The installer preserves the Asterisk sound directory's existing ownership and does not assume that
 Asterisk runs under a Unix account named `asterisk`.
 
-## Why eSpeak NG and SoX?
+## Why Piper and SoX?
 
-Version one uses `espeak-ng` because Debian supplies it across common architectures, it is compact,
-and it requires neither an account nor a separately downloaded model. Piper sounds better but adds
-model selection, storage, and deployment work. `TTSProvider` isolates this choice so a Piper or
-cloud provider can be added later without changing individual services.
+Party Wire uses Piper neural text-to-speech with the `en_US-lessac-medium` voice by default. It runs
+locally, requires no account or API key, and produces substantially more natural speech than a
+formant synthesizer. The installer downloads the model once into `/opt/partywire/voices`. The model
+is loaded only during scheduled generation, so its startup time never delays a caller.
+
+eSpeak NG remains supported as a lightweight fallback. Set `provider: espeak-ng`, `voice: en-us`,
+and `rate: 150` if Piper is unsuitable for a particular system. `TTSProvider` isolates this choice
+so future local or cloud providers do not require changes to individual services. Piper itself is
+GPL-3.0-or-later; downloaded voices have their own model cards and licenses, which should be reviewed
+before redistributing a model.
 
 SoX has one job: convert the TTS WAV into raw 8,000 Hz, mono, G.711 mu-law. Its `ul` output format
 is directly playable by Asterisk as a `.ulaw` sound and avoids call-time transcoding.
@@ -93,9 +101,10 @@ The safe-to-rerun installer performs these operations:
 1. Installs the Debian packages above.
 2. Creates the non-login `partywire` system account.
 3. Creates `/opt/partywire/venv` and installs `requirements.txt` there.
-4. applies narrow runtime directory ownership.
-5. Installs and starts the systemd timer.
-6. Links the generated sound directory into Asterisk's sounds tree.
+4. Downloads the `en_US-lessac-medium` Piper voice if it is not already installed.
+5. Applies narrow runtime directory ownership.
+6. Installs and starts the systemd timer.
+7. Links the generated sound directory into Asterisk's sounds tree.
 
 The default Asterisk sounds path is `/var/lib/asterisk/sounds`. If an installation uses a different
 path, pass it when running the installer:
@@ -113,6 +122,10 @@ cd /opt/partywire
 sudo python3 -m venv venv
 sudo /opt/partywire/venv/bin/python -m pip install --upgrade pip
 sudo /opt/partywire/venv/bin/python -m pip install -r requirements.txt
+sudo install -d -o partywire -g partywire -m 0755 /opt/partywire/voices
+cd /tmp
+sudo -u partywire /opt/partywire/venv/bin/python -m piper.download_voices \
+  --data-dir /opt/partywire/voices en_US-lessac-medium
 ```
 
 Use the installer for ownership, sound links, and systemd rather than trying to reproduce those
@@ -131,9 +144,10 @@ system:
   log_dir: /opt/partywire/logs
 
 tts:
-  provider: espeak-ng
-  voice: en-us
-  rate: 150
+  provider: piper
+  voice: en_US-lessac-medium
+  model_dir: /opt/partywire/voices
+  length_scale: 1.0
 
 services:
   weather:
@@ -172,12 +186,12 @@ world-writable.
 Example text-only output:
 
 ```text
-Good afternoon. The current temperature is 84 degrees with partly cloudy skies. Today's high is 88 degrees and the low is 71. There is a 30 percent chance of precipitation. Expect light rain for the rest of today. The current time is 2:37 PM.
+Good afternoon. The current temperature is 84 degrees with partly cloudy skies. Today's high is 88 degrees and the low is 71. There is a 30 percent chance of precipitation. Expect light rain for the rest of today. The current time is
 ```
 
 `--force` bypasses a fresh cache for the API request. If that request fails, Party Wire still uses
-any stale cache. `--text-only` performs weather retrieval and formatting but skips both eSpeak and
-SoX.
+any stale cache. `--text-only` performs weather retrieval and formatting but skips both Piper and
+SoX. Its output ends at the time lead-in because the Asterisk dialplan supplies the live time.
 
 ## Asterisk integration
 
@@ -211,7 +225,18 @@ The included context is deliberately only a playback operation:
 [partywire-services]
 exten => 610,1,Answer()
  same => n,Playback(partywire/weather)
+; Keep this timezone synchronized with system.timezone in services.yaml.
+ same => n,SayUnixTime(${EPOCH},America/New_York,IMp)
  same => n,Hangup()
+```
+
+`SayUnixTime` evaluates `${EPOCH}` when the call reaches that priority, so the hour and minute are
+current even though the weather recording was generated earlier. `IMp` speaks 12-hour time with
+minutes and AM/PM. Change `America/New_York` to match `system.timezone` in `services.yaml`; use a
+name present under `/usr/share/zoneinfo`. Confirm that the application is available with:
+
+```bash
+sudo asterisk -rx "core show application SayUnixTime"
 ```
 
 Reload and verify the dialplan:
@@ -224,6 +249,31 @@ sudo asterisk -rx "dialplan show 610@internal"
 Call the configured extension from any endpoint that can reach that context. Do not add
 `System(partywire weather)` to the call path: the timer architecture gives immediate playback and
 isolates callers from API or TTS delays.
+
+## Upgrading an existing eSpeak installation
+
+After pulling a version that introduces Piper, rerun the installer to add the Python runtime and
+voice model without disturbing local weather coordinates:
+
+```bash
+cd /opt/partywire
+sudo ./scripts/install.sh
+sudo vi /opt/partywire/config/services.yaml
+```
+
+Set the `tts` section to the Piper example above. Then install the updated dialplan and regenerate
+the announcement:
+
+```bash
+sudo install -m 0644 /opt/partywire/asterisk/extensions_partywire.conf \
+  /etc/asterisk/extensions_partywire.conf
+sudo asterisk -rx "dialplan reload"
+sudo systemctl start partywire-weather.service
+```
+
+Do not replace the entire local `services.yaml` with the checked-in placeholder configuration;
+preserve the deployment's actual coordinates and timezone. Keep the `SayUnixTime` timezone in the
+dialplan synchronized with `system.timezone`.
 
 ## systemd operation
 
@@ -243,8 +293,8 @@ sudo systemctl start partywire-weather.service
 sudo -u partywire /opt/partywire/bin/partywire status
 ```
 
-The announcement's spoken time is the generation time, so it can be up to about five minutes behind
-the wall clock immediately before the next refresh.
+Only weather data and the time lead-in are cached. Asterisk appends the current time during every
+call, independently of the five-minute weather refresh schedule.
 
 ## Failure behavior
 
@@ -317,18 +367,21 @@ sudo tail -n 100 /opt/partywire/logs/partywire.log
 sudo journalctl -u partywire-weather.service -n 100 --no-pager
 ```
 
-If speech synthesis or conversion fails, confirm the Debian tools:
+If Piper synthesis or conversion fails, confirm the model, runtime, and SoX:
 
 ```bash
-espeak-ng --version
+ls -lh /opt/partywire/voices/en_US-lessac-medium.onnx*
+/opt/partywire/venv/bin/python -m piper --help
 sox --version
-sudo -u partywire espeak-ng -v en-us -s 150 \
-  -w /tmp/partywire-espeak-test.wav "Party Wire audio test"
-soxi /tmp/partywire-espeak-test.wav
+sudo -u partywire /opt/partywire/venv/bin/python -m piper \
+  -m /opt/partywire/voices/en_US-lessac-medium.onnx \
+  -f /tmp/partywire-piper-test.wav -- "Party Wire audio test"
+soxi /tmp/partywire-piper-test.wav
 ```
 
-The eSpeak test should create a RIFF/WAVE file with a nonzero duration. Party Wire asks eSpeak to
-write this intermediate WAV directly, then uses SoX to create the final telephone-format file.
+The Piper test should create a RIFF/WAVE file with a nonzero duration. ONNX Runtime may log warnings
+about missing GPU devices on a CPU-only system; these are harmless. Party Wire then uses SoX to
+create the final telephone-format file.
 
 Party Wire does not configure phones, gateways, analog adapters, or PBX hardware. Those components
 only need an Asterisk dialplan path to the generated announcement. A typical call path is:
