@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 import time
 from pathlib import Path
@@ -14,6 +15,12 @@ from partywire.content import ContentLibrary
 from partywire.logging import configure_logging, service_logger
 from partywire.service import ServiceUnavailableError
 from partywire.services.jokes import JokesService, format_joke
+from partywire.services.stories import (
+    StoriesService,
+    asterisk_story_paths,
+    format_bytes,
+    valid_story_audio,
+)
 from partywire.services.weather import JsonCache, WeatherService
 from partywire.tts import create_tts_provider
 
@@ -21,6 +28,7 @@ from partywire.tts import create_tts_provider
 SERVICE_REGISTRY: dict[str, type[Any]] = {
     "weather": WeatherService,
     "jokes": JokesService,
+    "stories": StoriesService,
 }
 
 
@@ -33,7 +41,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="configuration file (default: $PARTYWIRE_CONFIG or /opt/partywire/config/services.yaml)",
+        help=(
+            "configuration file (default: $PARTYWIRE_CONFIG or "
+            "/opt/partywire/config/services.yaml)"
+        ),
     )
     parser.add_argument("--verbose", action="store_true", help="enable debug logging")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -57,6 +68,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     jokes_parser.add_argument("item_id", nargs="?", type=int, help="joke ID for enable/disable")
 
+    stories_parser = subparsers.add_parser("stories", help="manage Dial-a-Story")
+    stories_parser.add_argument(
+        "action",
+        nargs="?",
+        choices=("refresh", "list", "status", "enable", "disable", "info", "play-next", "init"),
+        default="status",
+    )
+    stories_parser.add_argument("item_id", nargs="?", type=int, help="story ID")
+    stories_parser.add_argument("--refresh", action="store_true", help="refresh the library")
+    stories_parser.add_argument("--list", action="store_true", help="list the library")
+    stories_parser.add_argument("--status", action="store_true", help="show library status")
+
     subparsers.add_parser("list", help="list available services")
     subparsers.add_parser("status", help="show generated audio and cache status")
     return parser
@@ -79,6 +102,9 @@ def print_status(config: PartyWireConfig) -> int:
     for name, service_class in SERVICE_REGISTRY.items():
         settings = config.services.get(name, {})
         state = "enabled" if settings.get("enabled", False) else "disabled"
+        if name not in config.services:
+            print(f"{name.replace('_', ' ').title()}: disabled, not configured")
+            continue
         if name == "jokes":
             library = ContentLibrary(config.system.temp_dir / "jokes" / "library.sqlite3")
             stats = library.stats("jokes")
@@ -100,12 +126,45 @@ def print_status(config: PartyWireConfig) -> int:
                 print(f"  last refresh {_age_text(stats.last_refresh_at)}")
             else:
                 print("  never refreshed")
+            if stats.last_played_at is not None:
+                print(f"  last played {_age_text(stats.last_played_at)}")
             if settings.get("enabled", False) and (stats.enabled == 0 or audio_files == 0):
+                overall_ok = False
+            continue
+        if name == "stories":
+            library = ContentLibrary(config.system.temp_dir / "stories" / "library.sqlite3")
+            stats = library.stats("stories")
+            service = StoriesService(
+                config, None, service_logger(logging.getLogger("partywire.status"), "stories")
+            )
+            storage = service.storage_stats()
+            print("Dial-a-Story:")
+            print(f"  {state}")
+            playable = service.playable_count()
+            print(
+                f"  {stats.total} stories ({playable} playable, "
+                f"{stats.total - stats.enabled} disabled)"
+            )
+            print(
+                f"  storage {format_bytes(storage.library_bytes)} / "
+                f"{format_bytes(storage.limit_bytes)}; "
+                f"disk free {format_bytes(storage.disk_free_bytes)}"
+            )
+            if stats.last_refresh_at is not None:
+                print(f"  last refresh {_age_text(stats.last_refresh_at)}")
+            else:
+                print("  never refreshed")
+            if stats.last_played_at is not None:
+                print(f"  last played {_age_text(stats.last_played_at)}")
+            if settings.get("enabled", False) and playable == 0:
                 overall_ok = False
             continue
         output_path = config.system.audio_dir / service_class.output_filename
         if output_path.is_file() and output_path.stat().st_size > 0:
-            print(f"{name.title()}: {state}, last generated {_age_text(output_path.stat().st_mtime)}")
+            print(
+                f"{name.title()}: {state}, last generated "
+                f"{_age_text(output_path.stat().st_mtime)}"
+            )
             print(f"Generated audio: OK ({output_path})")
         else:
             print(f"{name.title()}: {state}, no generated announcement")
@@ -178,9 +237,127 @@ def run_jokes(config: PartyWireConfig, args: argparse.Namespace, logger: object)
     return 0 if result.success else 1
 
 
+def _duration_text(seconds: int | None) -> str:
+    if seconds is None:
+        return "unknown"
+    minutes, remainder = divmod(seconds, 60)
+    return f"{minutes}m {remainder:02d}s"
+
+
+def run_stories(config: PartyWireConfig, args: argparse.Namespace, logger: object) -> int:
+    log = service_logger(logger, "stories")
+    flags = [args.refresh, args.list, args.status]
+    if sum(bool(value) for value in flags) > 1:
+        raise ConfigurationError("Only one stories mode may be selected")
+    action = (
+        "refresh"
+        if args.refresh
+        else "list"
+        if args.list
+        else "status"
+        if args.status
+        else args.action
+    )
+    publisher = None
+    if action in {"refresh", "init"}:
+        publisher = AudioPublisher(create_tts_provider(config.tts), SoxConverter(), log)
+    service = StoriesService(config, publisher, log)
+    service.library.initialize()
+
+    if action == "init":
+        if args.item_id is not None:
+            raise ConfigurationError("partywire stories init does not accept an ID")
+        service.ensure_runtime()
+        return 0
+
+    if action == "refresh":
+        if args.item_id is not None:
+            raise ConfigurationError("partywire stories refresh does not accept an ID")
+        result = service.refresh()
+        print(
+            f"Discovered {result.discovered}; accepted {result.accepted}; "
+            f"rejected {result.rejected}; duplicates {result.duplicates}; "
+            f"imported {result.imported}; failures {result.failures}; "
+            f"storage skips {result.storage_skips}."
+        )
+        return 0 if result.success else 1
+    if action == "list":
+        for item in service.library.list_items("stories"):
+            state = "enabled" if item.enabled else "disabled"
+            playable = (
+                "ready"
+                if item.audio_filename
+                and valid_story_audio(item, service.audio_dir / item.audio_filename)
+                else "missing"
+            )
+            print(
+                f"{item.id:06d}\t{state}\t{playable}\t"
+                f"{_duration_text(item.duration_seconds)}\t{item.full_text}"
+            )
+        return 0
+    if action in {"enable", "disable"}:
+        if not args.item_id or args.item_id < 1:
+            raise ConfigurationError(f"partywire stories {action} requires a positive story ID")
+        enabled = action == "enable"
+        if not service.library.set_enabled("stories", args.item_id, enabled):
+            raise ServiceUnavailableError(f"Story {args.item_id:06d} was not found")
+        print(f"Story {args.item_id:06d} {'enabled' if enabled else 'disabled'}")
+        return 0
+    if action == "info":
+        if not args.item_id or args.item_id < 1:
+            raise ConfigurationError("partywire stories info requires a positive story ID")
+        item = service.library.get_item("stories", args.item_id)
+        if item is None:
+            raise ServiceUnavailableError(f"Story {args.item_id:06d} was not found")
+        print(f"ID: {item.id}")
+        print(f"Title: {item.full_text}")
+        print(f"Author: {item.author or 'Unknown'}")
+        print(f"Narrator: {item.narrator or 'Unknown'}")
+        print(f"Collection: {item.collection or 'Unknown'}")
+        print(f"Duration: {_duration_text(item.duration_seconds)}")
+        print(f"Source: {item.source}")
+        print(f"Enabled: {'yes' if item.enabled else 'no'}")
+        print(f"Played: {item.play_count} times")
+        audio_ok = bool(
+            item.audio_filename
+            and valid_story_audio(item, service.audio_dir / item.audio_filename)
+        )
+        print(f"Audio: {'OK' if audio_ok else 'missing'}")
+        print(f"Source page: {item.source_page_url or 'Unknown'}")
+        return 0
+    if action == "play-next":
+        if args.item_id is not None:
+            raise ConfigurationError("partywire stories play-next does not accept an ID")
+        _, story = asterisk_story_paths(service.select())
+        print(story)
+        return 0
+    if args.item_id is not None:
+        raise ConfigurationError("A story ID requires info, enable, or disable")
+    storage = service.storage_stats()
+    stats = service.library.stats("stories")
+    print(f"Dial-a-Story: {'enabled' if service.enabled else 'disabled'}")
+    print(
+        f"Stories: {stats.total}; playable: {service.playable_count()}; "
+        f"disabled: {stats.total - stats.enabled}"
+    )
+    print(f"Source media: {format_bytes(storage.source_bytes)}")
+    print(f"Telephone audio: {format_bytes(storage.telephone_bytes)}")
+    print(
+        f"Library limit: {format_bytes(storage.library_bytes)} / "
+        f"{format_bytes(storage.limit_bytes)}"
+    )
+    print(
+        f"Disk free: {format_bytes(storage.disk_free_bytes)} "
+        f"(reserve {format_bytes(storage.minimum_free_bytes)})"
+    )
+    return 0
+
+
 def run_service(config: PartyWireConfig, args: argparse.Namespace, logger: object) -> int:
     if args.command == "jokes":
         return run_jokes(config, args, logger)
+    if args.command == "stories":
+        return run_stories(config, args, logger)
     service_class = SERVICE_REGISTRY[args.command]
     log = service_logger(logger, args.command)
     publisher = None
