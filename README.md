@@ -28,7 +28,8 @@ time is,” and Asterisk speaks the exact time only after the call is answered.
 ```text
 /opt/partywire/
 ├── partywire/                 Python framework and built-in services
-├── config/services.yaml       local configuration
+├── config/services.example.yaml  tracked configuration template
+├── config/services.yaml       ignored deployment configuration
 ├── cache/weather.json         runtime API cache
 ├── audio/generated/           generated Asterisk audio
 ├── audio/static/              future reusable recorded prompts
@@ -86,6 +87,7 @@ Clone the Party Wire repository into the required deployment path:
 cd /opt
 sudo git clone https://github.com/MArmourTCCC/party-wire.git partywire
 cd /opt/partywire
+sudo cp config/services.example.yaml config/services.yaml
 sudo vi config/services.yaml
 ```
 
@@ -100,11 +102,12 @@ The safe-to-rerun installer performs these operations:
 
 1. Installs the Debian packages above.
 2. Creates the non-login `partywire` system account.
-3. Creates `/opt/partywire/venv` and installs `requirements.txt` there.
-4. Downloads the `en_US-lessac-medium` Piper voice if it is not already installed.
-5. Applies narrow runtime directory ownership.
-6. Installs and starts the systemd timer.
-7. Links the generated sound directory into Asterisk's sounds tree.
+3. Creates `config/services.yaml` from the example only if it does not exist.
+4. Creates `/opt/partywire/venv` and installs `requirements.txt` there.
+5. Downloads the `en_US-lessac-medium` Piper voice if it is not already installed.
+6. Applies narrow runtime directory ownership.
+7. Installs and starts the systemd timer after placeholder coordinates are replaced.
+8. Links the generated sound directory into Asterisk's sounds tree.
 
 The default Asterisk sounds path is `/var/lib/asterisk/sounds`. If an installation uses a different
 path, pass it when running the installer:
@@ -133,7 +136,9 @@ steps by hand.
 
 ## Configuration
 
-`config/services.yaml` contains no credentials:
+Git tracks `config/services.example.yaml` and ignores `config/services.yaml`. Edit only
+`services.yaml` on a deployed system; pulls can then update code and the example without touching
+local coordinates or provider settings. The deployment configuration contains no credentials:
 
 ```yaml
 system:
@@ -159,8 +164,8 @@ services:
     cache_seconds: 300
 ```
 
-The checked-in `0.0, 0.0` coordinates are intentionally non-personal placeholders. Replace both
-values before enabling the timer. Open-Meteo requires no API key. A future
+The example's `0.0, 0.0` coordinates are intentionally non-personal placeholders. Replace both
+values in `services.yaml` before enabling the timer. Open-Meteo requires no API key. A future
 credential can be supplied as `${VARIABLE_NAME}` in YAML;
 Party Wire rejects an unset variable instead of silently using an empty value. An optional
 `config/secrets.yaml` deep-merges over the main file and is excluded by `.gitignore`. Its location
@@ -252,8 +257,22 @@ isolates callers from API or TTS delays.
 
 ## Upgrading an existing eSpeak installation
 
-After pulling a version that introduces Piper, rerun the installer to add the Python runtime and
-voice model without disturbing local weather coordinates:
+Older Party Wire versions tracked `config/services.yaml`. Migrate it once before pulling the version
+that introduces ignored deployment configuration and Piper:
+
+```bash
+cd /opt/partywire
+sudo cp -a config/services.yaml /tmp/partywire-services.yaml
+sudo git restore config/services.yaml
+sudo git pull
+sudo install -o root -g partywire -m 0640 \
+  /tmp/partywire-services.yaml config/services.yaml
+```
+
+The copy under `/tmp` protects the local coordinates while Git removes its tracked copy. From this
+point onward, `config/services.yaml` is ignored and ordinary pulls will not conflict with it.
+
+Rerun the installer to add the Piper runtime and voice model:
 
 ```bash
 cd /opt/partywire
@@ -271,9 +290,9 @@ sudo asterisk -rx "dialplan reload"
 sudo systemctl start partywire-weather.service
 ```
 
-Do not replace the entire local `services.yaml` with the checked-in placeholder configuration;
-preserve the deployment's actual coordinates and timezone. Keep the `SayUnixTime` timezone in the
-dialplan synchronized with `system.timezone`.
+Compare local settings against `config/services.example.yaml` when new configuration options are
+introduced. Preserve the deployment's actual coordinates and timezone, and keep the `SayUnixTime`
+timezone in the dialplan synchronized with `system.timezone`.
 
 ## systemd operation
 

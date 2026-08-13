@@ -27,6 +27,17 @@ if ! id partywire >/dev/null 2>&1; then
         --shell /usr/sbin/nologin partywire
 fi
 
+# Deployment configuration is deliberately untracked. Seed it on first
+# install, but never replace local coordinates, timezone, or provider choices.
+if [ ! -e "$PROJECT_DIR/config/services.yaml" ]; then
+    install -o root -g partywire -m 0640 \
+        "$PROJECT_DIR/config/services.example.yaml" \
+        "$PROJECT_DIR/config/services.yaml"
+else
+    chown root:partywire "$PROJECT_DIR/config/services.yaml"
+    chmod 0640 "$PROJECT_DIR/config/services.yaml"
+fi
+
 python3 -m venv "$PROJECT_DIR/venv"
 "$PROJECT_DIR/venv/bin/python" -m pip install --upgrade pip
 "$PROJECT_DIR/venv/bin/python" -m pip install -r "$PROJECT_DIR/requirements.txt"
@@ -72,9 +83,17 @@ fi
 ln -sfn "$PROJECT_DIR/audio/generated" "$PARTYWIRE_SOUND_LINK"
 
 systemctl daemon-reload
-systemctl enable --now partywire-weather.timer
-if ! systemctl start partywire-weather.service; then
-    echo "Initial weather generation failed; the timer will retry in five minutes." >&2
+if grep -Eq '^[[:space:]]*latitude:[[:space:]]*0([.]0)?[[:space:]]*$' \
+        "$PROJECT_DIR/config/services.yaml" && \
+   grep -Eq '^[[:space:]]*longitude:[[:space:]]*0([.]0)?[[:space:]]*$' \
+        "$PROJECT_DIR/config/services.yaml"; then
+    echo "Party Wire is installed, but the placeholder coordinates must be configured."
+    echo "Edit $PROJECT_DIR/config/services.yaml and rerun this installer."
+else
+    systemctl enable --now partywire-weather.timer
+    if ! systemctl start partywire-weather.service; then
+        echo "Initial weather generation failed; the timer will retry in five minutes." >&2
+    fi
 fi
 
 echo "Party Wire installation complete."

@@ -7,6 +7,13 @@ import pytest
 from partywire.config import ConfigurationError, load_config
 
 
+def test_deployment_configuration_is_ignored_but_example_is_tracked() -> None:
+    ignores = Path(".gitignore").read_text(encoding="utf-8")
+
+    assert "/config/services.yaml" in ignores
+    assert Path("config/services.example.yaml").is_file()
+
+
 def test_loads_configuration_and_expands_environment(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("PARTYWIRE_TEST_LATITUDE", "40.5")
     config_path = tmp_path / "services.yaml"

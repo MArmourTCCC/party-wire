@@ -227,6 +227,7 @@ __marimo__/
 /logs/*
 !/logs/.gitkeep
 /config/secrets.yaml
+/config/services.yaml
 /voices/*
 !/voices/.gitkeep
 
