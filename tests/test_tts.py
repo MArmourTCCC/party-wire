@@ -105,8 +105,36 @@ def test_piper_uses_configured_model_and_writes_wave(tmp_path: Path, monkeypatch
 def test_piper_rejects_missing_model(tmp_path: Path) -> None:
     provider = PiperProvider(tmp_path / "missing.onnx")
 
-    with pytest.raises(TTSError, match="voice model not found"):
+    with pytest.raises(TTSError, match="No complete Piper voice model found"):
         provider.synthesize("Weather report", tmp_path / "speech.wav")
+
+
+def test_piper_uses_complete_fallback_when_configured_model_is_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    primary_path = tmp_path / "voices" / "missing.onnx"
+    fallback_path = tmp_path / "voices" / "fallback.onnx"
+    fallback_path.parent.mkdir()
+    fallback_path.write_bytes(b"model")
+    fallback_path.with_suffix(".onnx.json").write_text("{}", encoding="utf-8")
+    output_path = tmp_path / "speech.wav"
+    observed: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        observed["command"] = command
+        Path(command[command.index("-f") + 1]).write_bytes(
+            b"RIFF\x24\x00\x00\x00WAVEaudio"
+        )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("partywire.tts.subprocess.run", fake_run)
+    provider = PiperProvider(primary_path, fallback_model_path=fallback_path)
+
+    provider.synthesize("Weather report", output_path)
+
+    assert observed["command"][observed["command"].index("-m", 2) + 1] == str(
+        fallback_path
+    )
 
 
 def test_provider_factory_selects_piper_model(tmp_path: Path) -> None:
@@ -116,9 +144,11 @@ def test_provider_factory_selects_piper_model(tmp_path: Path) -> None:
             voice="en_US-lessac-medium",
             model_dir=tmp_path,
             length_scale=0.9,
+            fallback_voice="en_US-lessac-medium",
         )
     )
 
     assert isinstance(provider, PiperProvider)
     assert provider.model_path == tmp_path / "en_US-lessac-medium.onnx"
     assert provider.length_scale == 0.9
+    assert provider.fallback_model_path == tmp_path / "en_US-lessac-medium.onnx"

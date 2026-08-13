@@ -3,7 +3,6 @@ set -eu
 
 PROJECT_DIR=/opt/partywire
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-PIPER_VOICE=en_US-lessac-medium
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run this installer as root: sudo $SCRIPT_DIR/scripts/install.sh" >&2
@@ -53,14 +52,46 @@ chown -R partywire:partywire \
     "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/logs" "$PROJECT_DIR/voices"
 chmod 0755 "$PROJECT_DIR/bin/partywire" "$PROJECT_DIR/scripts/install.sh"
 
-PIPER_MODEL=$PROJECT_DIR/voices/$PIPER_VOICE.onnx
-PIPER_CONFIG=$PIPER_MODEL.json
-if [ ! -s "$PIPER_MODEL" ] || [ ! -s "$PIPER_CONFIG" ]; then
-    echo "Downloading Piper voice: $PIPER_VOICE"
-    cd /tmp
-    runuser -u partywire -- env XDG_CACHE_HOME="$PROJECT_DIR/cache" \
-        "$PROJECT_DIR/venv/bin/python" -m piper.download_voices \
-        --data-dir "$PROJECT_DIR/voices" "$PIPER_VOICE"
+TTS_PROVIDER=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+    'from partywire.config import load_config; print(load_config().tts.provider)')
+if [ "$TTS_PROVIDER" = "piper" ]; then
+    PIPER_VOICE=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+        'from partywire.config import load_config; print(load_config().tts.voice)')
+    PIPER_FALLBACK=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+        'from partywire.config import load_config; print(load_config().tts.fallback_voice or "")')
+    PIPER_MODEL_DIR=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+        'from partywire.config import load_config; print(load_config().tts.model_dir)')
+
+    if [ ! -d "$PIPER_MODEL_DIR" ]; then
+        install -d -o partywire -g partywire -m 0755 "$PIPER_MODEL_DIR"
+    fi
+
+    download_piper_voice() {
+        voice_name=$1
+        model_path=$PIPER_MODEL_DIR/$voice_name.onnx
+        config_path=$model_path.json
+        if [ -s "$model_path" ] && [ -s "$config_path" ]; then
+            return 0
+        fi
+        echo "Downloading Piper voice: $voice_name"
+        cd /tmp
+        if ! runuser -u partywire -- env XDG_CACHE_HOME="$PROJECT_DIR/cache" \
+                "$PROJECT_DIR/venv/bin/python" -m piper.download_voices \
+                --data-dir "$PIPER_MODEL_DIR" "$voice_name"; then
+            return 1
+        fi
+        [ -s "$model_path" ] && [ -s "$config_path" ]
+    }
+
+    if ! download_piper_voice "$PIPER_VOICE"; then
+        if [ -n "$PIPER_FALLBACK" ] && [ "$PIPER_FALLBACK" != "$PIPER_VOICE" ]; then
+            echo "Could not download $PIPER_VOICE; trying fallback $PIPER_FALLBACK" >&2
+            download_piper_voice "$PIPER_FALLBACK"
+        else
+            echo "Could not provision configured Piper voice: $PIPER_VOICE" >&2
+            exit 1
+        fi
+    fi
 fi
 
 install -m 0644 "$PROJECT_DIR/systemd/partywire-weather.service" \

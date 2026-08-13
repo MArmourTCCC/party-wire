@@ -12,9 +12,12 @@ def test_installer_does_not_require_an_asterisk_account() -> None:
 def test_installer_provisions_validated_piper_voice() -> None:
     installer = Path("scripts/install.sh").read_text(encoding="utf-8")
 
-    assert "PIPER_VOICE=en_US-lessac-medium" in installer
+    assert "load_config().tts.voice" in installer
+    assert "load_config().tts.fallback_voice" in installer
+    assert "load_config().tts.model_dir" in installer
     assert "-m piper.download_voices" in installer
-    assert 'if [ ! -s "$PIPER_MODEL" ] || [ ! -s "$PIPER_CONFIG" ]' in installer
+    assert 'if ! download_piper_voice "$PIPER_VOICE"' in installer
+    assert 'download_piper_voice "$PIPER_FALLBACK"' in installer
 
 
 def test_installer_seeds_but_never_overwrites_local_configuration() -> None:

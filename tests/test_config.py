@@ -96,6 +96,7 @@ system:
 tts:
   provider: piper
   voice: en_US-lessac-medium
+  fallback_voice: en_US-lessac-medium
   model_dir: {tmp_path}/voices
   length_scale: 1.1
 services: {{}}
@@ -108,3 +109,4 @@ services: {{}}
     assert config.tts.provider == "piper"
     assert config.tts.model_dir == tmp_path / "voices"
     assert config.tts.length_scale == 1.1
+    assert config.tts.fallback_voice == "en_US-lessac-medium"
