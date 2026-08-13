@@ -3,10 +3,21 @@
 Party Wire is a small framework for building telephone information and entertainment services
 behind Asterisk. Services turn local or external data into concise, telephone-ready announcements
 that can be reached from SIP phones, analog adapters, PBXs, or any other endpoint Asterisk supports.
-The first built-in service provides local weather and time. Party Wire is intentionally a simple
-command-line application with scheduled refreshes, not a daemon or web service.
+The built-in services provide local weather/time and Dial-a-Joke. Party Wire is intentionally a
+simple command-line application with scheduled refreshes, not a daemon or web service.
 
-The production call path is:
+Party Wire supports two deliberately small service patterns:
+
+```text
+Scheduled announcement (weather):
+timer -> API -> TTS -> one current audio file -> Playback()
+
+Content library (jokes, and later stories/trivia/facts):
+weekly refresh -> API -> local SQLite library -> one pre-generated file per item
+caller -> Asterisk -> local AGI selector -> existing audio -> Playback()
+```
+
+The weather production call path is:
 
 ```text
 partywire-weather.timer (every 5 minutes)
@@ -23,6 +34,10 @@ the generated audio is published atomically so Asterisk sees either the complete
 complete new file. No partial announcement is exposed. The cached recording ends with “The current
 time is,” and Asterisk speaks the exact time only after the call is answered.
 
+Dial-a-Joke never uses the network or generates audio during a call. Its short AGI transaction
+selects an enabled local item, avoids recent choices, records the play, and returns an existing
+Asterisk playback path. The library therefore keeps working when the Internet is unavailable.
+
 ## Layout
 
 ```text
@@ -30,14 +45,16 @@ time is,” and Asterisk speaks the exact time only after the call is answered.
 ├── partywire/                 Python framework and built-in services
 ├── config/services.example.yaml  tracked configuration template
 ├── config/services.yaml       ignored deployment configuration
-├── cache/weather.json         runtime API cache
-├── audio/generated/           generated Asterisk audio
+├── cache/weather.json         runtime weather API cache
+├── cache/jokes/library.sqlite3  content metadata and play history
+├── audio/generated/           weather.ulaw and jokes-unavailable.ulaw
+├── audio/generated/jokes/     one generated .ulaw file per joke
 ├── audio/static/              future reusable recorded prompts
 ├── voices/                    downloaded local Piper voice models
 ├── logs/partywire.log         application log
 ├── bin/partywire              command-line launcher
-├── systemd/                   timer and one-shot unit
-├── asterisk/                  dialplan example
+├── systemd/                   weather and joke refresh units/timers
+├── asterisk/                  extensions 610 and 611 dialplan example
 ├── scripts/install.sh         repeatable Debian setup
 └── tests/                     offline pytest suite
 ```
@@ -53,6 +70,11 @@ That lets the timer replace `/opt/partywire/audio/generated/weather.ulaw` while 
 `partywire/weather`. Files are mode 0644 and directories are mode 0755; nothing is world-writable.
 The installer preserves the Asterisk sound directory's existing ownership and does not assume that
 Asterisk runs under a Unix account named `asterisk`.
+
+The Asterisk process needs to update only joke selection history. The installer detects its runtime
+account (or accepts `ASTERISK_USER=account`) and grants that account an ACL on
+`/opt/partywire/cache/jokes`, plus read access to the active configuration. It does not make any
+directory world-writable, add Asterisk to a broad group, or let Asterisk run imports, TTS, or SoX.
 
 ## Why Piper and SoX?
 
@@ -78,7 +100,7 @@ Party Wire itself is not tied to Raspberry Pi hardware.
 Required Debian packages are:
 
 ```text
-python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all
+python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all acl
 ```
 
 Clone the Party Wire repository into the required deployment path:
@@ -106,14 +128,22 @@ The safe-to-rerun installer performs these operations:
 4. Creates `/opt/partywire/venv` and installs `requirements.txt` there.
 5. Downloads the `en_US-lessac-medium` Piper voice if it is not already installed.
 6. Applies narrow runtime directory ownership.
-7. Installs and starts the systemd timer after placeholder coordinates are replaced.
-8. Links the generated sound directory into Asterisk's sounds tree.
+7. Installs the weather and joke systemd units and enables configured timers.
+8. Detects the Asterisk runtime account and grants a narrow joke-state ACL.
+9. Generates the short joke-unavailable prompt without importing network content.
+10. Links the generated sound directory into Asterisk's sounds tree.
 
 The default Asterisk sounds path is `/var/lib/asterisk/sounds`. If an installation uses a different
 path, pass it when running the installer:
 
 ```bash
 sudo ASTERISK_SOUND_DIR=/custom/asterisk/sounds ./scripts/install.sh
+```
+
+If Asterisk is stopped during installation or uses an unusual account, specify it explicitly:
+
+```bash
+sudo ASTERISK_USER=pbx ./scripts/install.sh
 ```
 
 The installer is safe to rerun after an interrupted or failed installation.
@@ -163,6 +193,12 @@ services:
     longitude: 0.0
     units: fahrenheit
     cache_seconds: 300
+
+  jokes:
+    enabled: true
+    provider: jokeapi
+    minimum_library_size: 50
+    recent_exclusion_count: 10
 ```
 
 When Piper is selected, the installer downloads `voice`. If that model cannot be provisioned, it
@@ -178,6 +214,11 @@ Party Wire rejects an unset variable instead of silently using an empty value. A
 can instead be set with `PARTYWIRE_SECRETS_FILE`. Keep either secrets source readable only by the
 service account and root.
 
+`minimum_library_size` controls the initial Dial-a-Joke population target. Later weekly refreshes
+try to add a small batch without deleting existing items. `recent_exclusion_count` controls how
+many distinct recent jokes are avoided; selection automatically reduces that window for a tiny
+library so at least one item remains playable.
+
 ## CLI
 
 Normal manual generation should run as the same account as systemd:
@@ -186,6 +227,12 @@ Normal manual generation should run as the same account as systemd:
 sudo -u partywire /opt/partywire/bin/partywire weather
 sudo -u partywire /opt/partywire/bin/partywire weather --force
 sudo -u partywire /opt/partywire/bin/partywire weather --text-only
+sudo -u partywire /opt/partywire/bin/partywire jokes --refresh
+sudo -u partywire /opt/partywire/bin/partywire jokes --text-only
+sudo -u partywire /opt/partywire/bin/partywire jokes
+sudo -u partywire /opt/partywire/bin/partywire jokes list
+sudo -u partywire /opt/partywire/bin/partywire jokes disable 23
+sudo -u partywire /opt/partywire/bin/partywire jokes enable 23
 /opt/partywire/bin/partywire list
 /opt/partywire/bin/partywire status
 ```
@@ -204,10 +251,46 @@ Good afternoon. The current temperature is 84 degrees with partly cloudy skies. 
 any stale cache. `--text-only` performs weather retrieval and formatting but skips both Piper and
 SoX. Its output ends at the time lead-in because the Asterisk dialplan supplies the live time.
 
+For jokes, the first explicit `--refresh` fetches provider-filtered candidates, applies the local
+safety filter, deduplicates normalized text, and generates missing audio. It attempts to reach at
+least 50 accepted items with the example configuration. Plain `partywire jokes` performs only local
+maintenance and never calls the provider. Joke `--text-only` previews a local item without recording
+a telephone play. `list`, `disable`, and `enable` provide manual review controls; IDs may be entered
+with or without leading zeroes.
+
+Example joke preview:
+
+```text
+Why did the bicycle fall over?
+
+Because it was two tired.
+```
+
+## Dial-a-Joke content library and safety
+
+Dial-a-Joke uses a single SQLite file because SQLite provides atomic selection/play-count updates
+for simultaneous callers without a server. The schema is intentionally reusable: each content item
+has source metadata, normalized content hash, enabled state, generated filename, timestamps, and
+play count. Future stories, trivia, riddles, and facts can use the same `ContentLibrary` while
+retaining their own service name and formatter.
+
+Refreshes use [JokeAPI](https://v2.jokeapi.dev/info/) over HTTPS with its safe mode, English locale,
+safe categories, and all offensive-content blacklist flags. Party Wire then rejects malformed or
+long records, provider-flagged records, disallowed categories, and an auditable local set of
+prohibited terms and phrases. Exact duplicates are identified by a hash of normalized text even if
+the provider changes the source ID. These layers reduce risk but cannot guarantee that every API
+joke is suitable for every family. Review `partywire jokes list` after imports and disable anything
+you do not want callers to hear.
+
+Each accepted item is rendered once under `/opt/partywire/audio/generated/jokes`. Two-part jokes are
+synthesized as separate setup and punchline segments, joined with 1.35 seconds of silence, then sent
+through the same atomic SoX publisher weather uses. Failed synthesis or conversion leaves any
+known-good destination untouched. One-line jokes use the normal one-segment publisher.
+
 ## Asterisk integration
 
-The repository uses extension `610` as a working example. Change it to any extension appropriate
-for your dialplan.
+The repository uses extension `610` for weather and `611` for Dial-a-Joke. Change either to an
+extension appropriate for your dialplan.
 
 Install the supplied context:
 
@@ -239,6 +322,14 @@ exten => 610,1,Answer()
 ; Keep this timezone synchronized with system.timezone in services.yaml.
  same => n,SayUnixTime(${EPOCH},America/New_York,IMp)
  same => n,Hangup()
+
+exten => 611,1,Answer()
+ same => n,AGI(/opt/partywire/bin/partywire-joke-agi)
+ same => n,GotoIf($["${PARTYWIRE_JOKE}" = ""]?unavailable)
+ same => n,Playback(${PARTYWIRE_JOKE})
+ same => n,Hangup()
+ same => n(unavailable),Playback(partywire/jokes-unavailable)
+ same => n,Hangup()
 ```
 
 `SayUnixTime` evaluates `${EPOCH}` when the call reaches that priority, so the hour and minute are
@@ -260,6 +351,43 @@ sudo asterisk -rx "dialplan show 610@internal"
 Call the configured extension from any endpoint that can reach that context. Do not add
 `System(partywire weather)` to the call path: the timer architecture gives immediate playback and
 isolates callers from API or TTS delays.
+
+The joke AGI is similarly narrow: it reads the local library, excludes recent IDs, randomly chooses
+among candidates with the lowest play count, records that play in one SQLite transaction, and sets
+`PARTYWIRE_JOKE`. It validates both the filename and the actual audio file before returning. If no
+playable item exists, it returns an empty variable and the dialplan plays `jokes-unavailable.ulaw`.
+The selector reads only the non-secret `system` and `services.jokes` YAML fields; it does not load
+optional secrets or initialize any provider or TTS implementation.
+
+## Adding Dial-a-Joke to an existing installation
+
+Pull the code first; the ignored deployment configuration will not obstruct or be overwritten by
+the update. Add the `services.jokes` block shown above, then rerun the installer:
+
+```bash
+cd /opt/partywire
+sudo git pull
+sudo vi /opt/partywire/config/services.yaml
+sudo ./scripts/install.sh
+```
+
+If the installer cannot detect the running Asterisk account, rerun the last command with its actual
+Unix account, for example `sudo ASTERISK_USER=asterisk ./scripts/install.sh`. Install and reload the
+expanded dialplan, then perform the intentionally explicit first import:
+
+```bash
+sudo install -m 0644 /opt/partywire/asterisk/extensions_partywire.conf \
+  /etc/asterisk/extensions_partywire.conf
+sudo asterisk -rx "dialplan reload"
+sudo -u partywire /opt/partywire/bin/partywire jokes --refresh
+sudo -u partywire /opt/partywire/bin/partywire jokes list
+sudo -u partywire /opt/partywire/bin/partywire status
+sudo asterisk -rx "dialplan show 611@partywire-services"
+```
+
+Call 611 twice after the refresh. With more than one playable item, the recent-history exclusion
+normally returns a different joke on the second call. Disconnecting Internet access afterward does
+not affect calls; only later refresh attempts need the provider.
 
 ## Upgrading an existing eSpeak installation
 
@@ -321,6 +449,18 @@ sudo -u partywire /opt/partywire/bin/partywire status
 Only weather data and the time lead-in are cached. Asterisk appends the current time during every
 call, independently of the five-minute weather refresh schedule.
 
+Jokes refresh weekly on Sunday morning with a randomized delay. Starting the timer does not perform
+the first large import; do that explicitly after installation and review the result:
+
+```bash
+sudo -u partywire /opt/partywire/bin/partywire jokes --refresh
+sudo -u partywire /opt/partywire/bin/partywire jokes list
+sudo systemctl status partywire-jokes.timer --no-pager
+sudo systemctl list-timers partywire-jokes.timer --all
+sudo systemctl start partywire-jokes.service
+sudo journalctl -u partywire-jokes.service -n 100 --no-pager
+```
+
 ## Failure behavior
 
 - A fresh cache avoids an HTTP request.
@@ -331,13 +471,20 @@ call, independently of the five-minute weather refresh schedule.
 - TTS and SoX failures occur before the atomic rename, so the existing file remains untouched.
 - Invalid configuration exits nonzero with a clear terminal and log message.
 - Responses have connect/read timeouts and a 1 MB size ceiling.
+- A joke-provider failure preserves the complete local library and all generated files. The refresh
+  exits nonzero so systemd records the failure, while extension 611 remains fully operational.
+- A disabled or audio-missing joke is never selected. If nothing is playable, callers receive the
+  pre-generated unavailable prompt.
+- SQLite serializes selection updates, so concurrent calls cannot corrupt play counts or history.
 
 Application logs are in `/opt/partywire/logs/partywire.log`; systemd also captures console output.
 
 ## Tests
 
-Tests never call the live weather API. They use fake clients and cover code translation, spoken text,
-freshness, stale-cache fallback, configuration, and atomic audio preservation.
+Tests never call live weather or joke APIs. They use fake clients and cover code translation, spoken
+text, freshness, stale-cache fallback, configuration, joke normalization and filtering, duplicate
+detection, fair/recent-aware selection, play metadata, failure preservation, AGI output, and atomic
+audio publication.
 
 ```bash
 cd /opt/partywire
@@ -347,7 +494,7 @@ cd /opt/partywire
 
 ## Adding another service
 
-A second service needs one module, configuration, and one registry entry. For example,
+A scheduled announcement service needs one module, configuration, and one registry entry. For example,
 `partywire/services/stories.py` would subclass `Service`, set `name` and `output_filename`, and
 implement `generate_text()`:
 
@@ -369,6 +516,11 @@ adapter; they do not require rewriting weather or the core audio publisher.
 Static recordings belong in `/opt/partywire/audio/static`, separate from generated announcements.
 Future services can compose them before publication or expose them through an additional read-only
 Asterisk sound link.
+
+A library-style service can instead reuse `ContentLibrary` for per-item metadata, enabled state,
+deduplication, fair selection, and playback history. It supplies its own provider adapter, local
+safety/validation policy, spoken formatter, and maintenance command. The tiny AGI pattern can then
+return an already-generated playback path without moving network or TTS work into the call path.
 
 ## Troubleshooting
 
@@ -407,6 +559,31 @@ soxi /tmp/partywire-piper-test.wav
 The Piper test should create a RIFF/WAVE file with a nonzero duration. ONNX Runtime may log warnings
 about missing GPU devices on a CPU-only system; these are harmless. Party Wire then uses SoX to
 create the final telephone-format file.
+
+If extension 611 always reaches the unavailable prompt, inspect the local library and generated
+files first:
+
+```bash
+sudo -u partywire /opt/partywire/bin/partywire status
+sudo -u partywire /opt/partywire/bin/partywire jokes list
+ls -lh /opt/partywire/audio/generated/jokes/
+sudo -u partywire /opt/partywire/bin/partywire jokes
+sudo tail -n 100 /opt/partywire/logs/partywire.log
+```
+
+Then verify AGI execution and the narrow ACL. Replace `asterisk` below if the daemon uses another
+account:
+
+```bash
+ps -eo user,comm | grep '[a]sterisk'
+getfacl /opt/partywire/cache/jokes /opt/partywire/config/services.yaml
+sudo -u asterisk /opt/partywire/bin/partywire-joke-agi </dev/null
+sudo asterisk -rx "dialplan show 611@partywire-services"
+```
+
+If the installer could not detect the process account, rerun it with
+`sudo ASTERISK_USER=actual-account ./scripts/install.sh`. Do not solve an AGI permission error by
+making `/opt/partywire/cache` or generated audio world-writable.
 
 Party Wire does not configure phones, gateways, analog adapters, or PBX hardware. Those components
 only need an Asterisk dialplan path to the generated announcement. A typical call path is:

@@ -21,3 +21,9 @@ services:
     longitude: 0.0
     units: fahrenheit
     cache_seconds: 300
+
+  jokes:
+    enabled: true
+    provider: jokeapi
+    minimum_library_size: 50
+    recent_exclusion_count: 10

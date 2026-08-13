@@ -110,3 +110,30 @@ services: {{}}
     assert config.tts.model_dir == tmp_path / "voices"
     assert config.tts.length_scale == 1.1
     assert config.tts.fallback_voice == "en_US-lessac-medium"
+
+
+def test_loads_joke_library_configuration(tmp_path: Path) -> None:
+    config_path = tmp_path / "services.yaml"
+    config_path.write_text(
+        f"""
+system:
+  timezone: America/New_York
+  temp_dir: {tmp_path}/cache
+  audio_dir: {tmp_path}/audio
+  log_dir: {tmp_path}/logs
+tts:
+  provider: espeak-ng
+services:
+  jokes:
+    enabled: true
+    provider: jokeapi
+    minimum_library_size: 50
+    recent_exclusion_count: 10
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path)
+
+    assert config.service("jokes")["provider"] == "jokeapi"
+    assert config.service("jokes")["minimum_library_size"] == 50

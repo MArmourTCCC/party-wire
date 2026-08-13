@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 
+from partywire import __version__
 from partywire.audio import AudioPublisher
 from partywire.config import ConfigurationError, PartyWireConfig
 from partywire.service import Service, ServiceUnavailableError
@@ -126,7 +127,9 @@ class OpenMeteoClient:
                 "precipitation_probability_max"
             ),
         }
-        headers = {"User-Agent": "PartyWire/0.1 (+local telephone weather service)"}
+        headers = {
+            "User-Agent": f"PartyWire/{__version__} (+local telephone weather service)"
+        }
         response = self.session.get(
             OPEN_METEO_URL,
             params=params,

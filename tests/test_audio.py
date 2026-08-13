@@ -53,3 +53,31 @@ def test_conversion_failure_preserves_known_good_audio(tmp_path: Path) -> None:
         publisher.publish("Weather text", destination)
 
     assert destination.read_bytes() == b"known-good"
+
+
+class SegmentConverter:
+    def concatenate(
+        self, input_paths: list[Path], output_path: Path, *, pause_seconds: float
+    ) -> None:
+        assert len(input_paths) == 2
+        assert pause_seconds == 1.25
+        output_path.write_bytes(b"joined-wav")
+
+    def convert(self, input_path: Path, output_path: Path) -> None:
+        assert input_path.read_bytes() == b"joined-wav"
+        output_path.write_bytes(b"ulaw-audio")
+
+
+def test_segment_publication_reuses_audio_pipeline_and_publishes_atomically(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "jokes" / "000001.ulaw"
+    publisher = AudioPublisher(FakeTTS(), SegmentConverter(), logging.getLogger("test.audio"))
+
+    publisher.publish_segments(
+        ["Why did it cross?", "To reach the other side."],
+        destination,
+        pause_seconds=1.25,
+    )
+
+    assert destination.read_bytes() == b"ulaw-audio"

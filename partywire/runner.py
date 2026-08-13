@@ -6,18 +6,21 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Type
+from typing import Any
 
 from partywire.audio import AudioPublisher, SoxConverter
 from partywire.config import ConfigurationError, PartyWireConfig, load_config
+from partywire.content import ContentLibrary
 from partywire.logging import configure_logging, service_logger
-from partywire.service import Service, ServiceUnavailableError
+from partywire.service import ServiceUnavailableError
+from partywire.services.jokes import JokesService, format_joke
 from partywire.services.weather import JsonCache, WeatherService
 from partywire.tts import create_tts_provider
 
 
-SERVICE_REGISTRY: dict[str, Type[Service]] = {
+SERVICE_REGISTRY: dict[str, type[Any]] = {
     "weather": WeatherService,
+    "jokes": JokesService,
 }
 
 
@@ -35,16 +38,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--verbose", action="store_true", help="enable debug logging")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    for service_name in SERVICE_REGISTRY:
-        service_parser = subparsers.add_parser(
-            service_name, help=f"generate the {service_name} announcement"
-        )
-        service_parser.add_argument(
-            "--force", action="store_true", help="bypass a fresh API cache"
-        )
-        service_parser.add_argument(
-            "--text-only", action="store_true", help="print text without generating audio"
-        )
+    weather_parser = subparsers.add_parser("weather", help="generate the weather announcement")
+    weather_parser.add_argument("--force", action="store_true", help="bypass a fresh API cache")
+    weather_parser.add_argument(
+        "--text-only", action="store_true", help="print text without generating audio"
+    )
+
+    jokes_parser = subparsers.add_parser("jokes", help="manage the Dial-a-Joke library")
+    joke_mode = jokes_parser.add_mutually_exclusive_group()
+    joke_mode.add_argument(
+        "--refresh", action="store_true", help="import jokes and generate missing audio"
+    )
+    joke_mode.add_argument(
+        "--text-only", action="store_true", help="preview a local joke without recording a play"
+    )
+    jokes_parser.add_argument(
+        "action", nargs="?", choices=("list", "disable", "enable"), help="library action"
+    )
+    jokes_parser.add_argument("item_id", nargs="?", type=int, help="joke ID for enable/disable")
 
     subparsers.add_parser("list", help="list available services")
     subparsers.add_parser("status", help="show generated audio and cache status")
@@ -68,6 +79,30 @@ def print_status(config: PartyWireConfig) -> int:
     for name, service_class in SERVICE_REGISTRY.items():
         settings = config.services.get(name, {})
         state = "enabled" if settings.get("enabled", False) else "disabled"
+        if name == "jokes":
+            library = ContentLibrary(config.system.temp_dir / "jokes" / "library.sqlite3")
+            stats = library.stats("jokes")
+            audio_dir = config.system.audio_dir / "jokes"
+            audio_files = (
+                sum(
+                    1
+                    for path in audio_dir.glob("*.ulaw")
+                    if path.is_file() and path.stat().st_size > 0
+                )
+                if audio_dir.is_dir()
+                else 0
+            )
+            print("Dial-a-Joke:")
+            print(f"  {state}")
+            print(f"  {stats.enabled} enabled joke{'s' if stats.enabled != 1 else ''}")
+            print(f"  {audio_files} audio file{'s' if audio_files != 1 else ''}")
+            if stats.last_refresh_at is not None:
+                print(f"  last refresh {_age_text(stats.last_refresh_at)}")
+            else:
+                print("  never refreshed")
+            if settings.get("enabled", False) and (stats.enabled == 0 or audio_files == 0):
+                overall_ok = False
+            continue
         output_path = config.system.audio_dir / service_class.output_filename
         if output_path.is_file() and output_path.stat().st_size > 0:
             print(f"{name.title()}: {state}, last generated {_age_text(output_path.stat().st_mtime)}")
@@ -95,7 +130,56 @@ def list_services(config: PartyWireConfig) -> int:
     return 0
 
 
+def run_jokes(config: PartyWireConfig, args: argparse.Namespace, logger: object) -> int:
+    log = service_logger(logger, "jokes")
+    needs_audio = not args.text_only and args.action not in {"list", "enable", "disable"}
+    publisher = None
+    if needs_audio:
+        publisher = AudioPublisher(create_tts_provider(config.tts), SoxConverter(), log)
+    service = JokesService(config, publisher, log)
+
+    if args.action is not None and (args.refresh or args.text_only):
+        raise ConfigurationError("Joke library actions cannot be combined with command flags")
+
+    if args.action == "list":
+        if args.item_id is not None:
+            raise ConfigurationError("partywire jokes list does not accept a joke ID")
+        service.library.initialize()
+        for item in service.library.list_items("jokes"):
+            state = "enabled" if item.enabled else "disabled"
+            preview = item.full_text if len(item.full_text) <= 90 else item.full_text[:87] + "..."
+            print(f"{item.id:06d}\t{state}\tplays={item.play_count}\t{preview}")
+        return 0
+    if args.action in {"enable", "disable"}:
+        if args.item_id is None:
+            raise ConfigurationError(f"partywire jokes {args.action} requires a joke ID")
+        if args.item_id < 1:
+            raise ConfigurationError("Joke IDs must be positive integers")
+        service.library.initialize()
+        enabled = args.action == "enable"
+        if not service.library.set_enabled("jokes", args.item_id, enabled):
+            raise ServiceUnavailableError(f"Joke {args.item_id:06d} was not found")
+        print(f"Joke {args.item_id:06d} {'enabled' if enabled else 'disabled'}")
+        return 0
+    if args.item_id is not None:
+        raise ConfigurationError("A joke ID may only be used with enable or disable")
+    if args.text_only:
+        print(format_joke(service.preview()))
+        return 0
+
+    result = service.refresh() if args.refresh else service.maintain()
+    if args.refresh:
+        print(
+            f"Fetched {result.fetched}; accepted {result.accepted}; "
+            f"rejected {result.rejected}; duplicates {result.duplicates}; "
+            f"generated {result.generated}; generation failures {result.generation_failures}."
+        )
+    return 0 if result.success else 1
+
+
 def run_service(config: PartyWireConfig, args: argparse.Namespace, logger: object) -> int:
+    if args.command == "jokes":
+        return run_jokes(config, args, logger)
     service_class = SERVICE_REGISTRY[args.command]
     log = service_logger(logger, args.command)
     publisher = None
