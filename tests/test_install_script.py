@@ -49,3 +49,11 @@ def test_installer_adds_story_directories_agi_timer_without_importing() -> None:
     assert "partywire-story-agi" in installer
     assert "partywire-stories.timer" in installer
     assert '"$PROJECT_DIR/bin/partywire" stories refresh' not in installer
+
+
+def test_story_agi_launcher_runs_from_project_root() -> None:
+    launcher = Path("bin/partywire-story-agi").read_text(encoding="utf-8")
+
+    assert "PARTYWIRE_ROOT=/opt/partywire" in launcher
+    assert 'cd "$PARTYWIRE_ROOT"' in launcher
+    assert 'exec "$PARTYWIRE_ROOT/venv/bin/python" -m partywire.story_agi' in launcher
