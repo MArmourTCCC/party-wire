@@ -16,7 +16,8 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all acl
+apt-get install -y \
+    python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all ffmpeg acl
 
 if ! getent group partywire >/dev/null 2>&1; then
     addgroup --system partywire

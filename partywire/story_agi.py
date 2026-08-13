@@ -10,7 +10,7 @@ from typing import TextIO
 import yaml
 
 from partywire.content import ContentLibrary
-from partywire.services.stories import asterisk_story_paths
+from partywire.services.stories import asterisk_story_paths, valid_story_audio
 
 
 def _read_agi_environment(stream: TextIO) -> None:
@@ -44,6 +44,7 @@ def _select_playback_paths() -> tuple[str, str]:
         recent_exclusion_count=recent_count,
         audio_root=audio_dir / "stories",
         record_play=True,
+        audio_validator=valid_story_audio,
     )
     if item is None:
         return "", ""

@@ -15,7 +15,12 @@ from partywire.content import ContentLibrary
 from partywire.logging import configure_logging, service_logger
 from partywire.service import ServiceUnavailableError
 from partywire.services.jokes import JokesService, format_joke
-from partywire.services.stories import StoriesService, asterisk_story_paths, format_bytes
+from partywire.services.stories import (
+    StoriesService,
+    asterisk_story_paths,
+    format_bytes,
+    valid_story_audio,
+)
 from partywire.services.weather import JsonCache, WeatherService
 from partywire.tts import create_tts_provider
 
@@ -282,7 +287,7 @@ def run_stories(config: PartyWireConfig, args: argparse.Namespace, logger: objec
             playable = (
                 "ready"
                 if item.audio_filename
-                and (service.audio_dir / item.audio_filename).is_file()
+                and valid_story_audio(item, service.audio_dir / item.audio_filename)
                 else "missing"
             )
             print(
@@ -315,7 +320,7 @@ def run_stories(config: PartyWireConfig, args: argparse.Namespace, logger: objec
         print(f"Played: {item.play_count} times")
         audio_ok = bool(
             item.audio_filename
-            and (service.audio_dir / item.audio_filename).is_file()
+            and valid_story_audio(item, service.audio_dir / item.audio_filename)
         )
         print(f"Audio: {'OK' if audio_ok else 'missing'}")
         print(f"Source page: {item.source_page_url or 'Unknown'}")

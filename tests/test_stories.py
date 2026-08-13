@@ -15,6 +15,7 @@ from partywire.services.stories import (
     candidates_from_librivox_book,
     normalize_story_text,
     story_content_hash,
+    valid_story_audio,
 )
 
 
@@ -155,6 +156,24 @@ def test_asterisk_paths_are_local_and_validate_filenames(app_config) -> None:
     )
 
 
+def test_story_audio_validation_rejects_truncated_successful_conversion(
+    tmp_path: Path,
+) -> None:
+    library = ContentLibrary(tmp_path / "library.sqlite3")
+    library.initialize()
+    item, _ = library.add(
+        service="stories", source="test", source_id="1", setup=None,
+        punchline=None, full_text="A story", category="children",
+        content_hash="hash", duration_seconds=60,
+    )
+    audio = tmp_path / "000001.ulaw"
+    audio.write_bytes(b"x" * 480)
+    assert valid_story_audio(item, audio) is False
+
+    audio.write_bytes(b"x" * (60 * 8_000))
+    assert valid_story_audio(item, audio) is True
+
+
 def test_storage_limit_and_free_space_reserve_are_both_enforced(app_config, monkeypatch) -> None:
     service = _service(app_config)
     service.settings["maximum_storage_mb"] = 128
@@ -274,6 +293,68 @@ def test_conversion_failure_preserves_previous_valid_story(app_config) -> None:
 
     assert previous.read_bytes() == b"previous-known-good"
     assert list(service.source_dir.glob(".import-*")) == []
+
+
+def test_truncated_conversion_is_rejected_before_publication(app_config) -> None:
+    class TruncatingConverter:
+        def convert_long_form(self, input_path: Path, output_path: Path) -> None:
+            output_path.write_bytes(b"far-too-short")
+
+    service = _service(
+        app_config,
+        session=_DownloadSession(_DownloadResponse()),
+        converter=TruncatingConverter(),
+    )
+    service.library.initialize()
+    candidate = _candidate()
+    item, _ = service.library.add(
+        service="stories", source="librivox", source_id="7", setup=None,
+        punchline=None, full_text=candidate.title, category="children",
+        content_hash=candidate.content_hash, duration_seconds=candidate.duration_seconds,
+    )
+    service.audio_dir.mkdir(parents=True)
+    previous = service.audio_dir / "000001.ulaw"
+    previous.write_bytes(b"previous")
+
+    with pytest.raises(RuntimeError, match="duration mismatch"):
+        service._import(item, candidate)
+
+    assert previous.read_bytes() == b"previous"
+
+
+def test_refresh_repairs_truncated_duplicate_instead_of_skipping(
+    app_config, monkeypatch
+) -> None:
+    candidate = _candidate()
+
+    class OneProvider:
+        def discover(self, settings):
+            return [candidate]
+
+    service = _service(app_config, provider=OneProvider())
+    service.library.initialize()
+    item, _ = service.library.add(
+        service="stories", source="librivox", source_id="7", setup=None,
+        punchline=None, full_text=candidate.title, category="children",
+        content_hash=candidate.content_hash, duration_seconds=candidate.duration_seconds,
+    )
+    service.audio_dir.mkdir(parents=True)
+    broken = service.audio_dir / "000001.ulaw"
+    broken.write_bytes(b"truncated")
+    service.library.set_audio_filename("stories", item.id, "000001.ulaw")
+
+    def repair(existing_item, existing_candidate):
+        assert existing_item.id == item.id
+        broken.write_bytes(b"x" * (candidate.duration_seconds * 8_000))
+
+    monkeypatch.setattr(service, "_import", repair)
+
+    result = service.refresh()
+
+    assert result.success is True
+    assert result.duplicates == 1
+    assert result.imported == 1
+    assert valid_story_audio(service.library.get_item("stories", item.id), broken)
 
 
 def test_invalid_configuration_rejects_unbounded_shapes(app_config) -> None:

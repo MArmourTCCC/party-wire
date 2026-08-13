@@ -28,6 +28,9 @@ LIBRIVOX_API_URL = "https://librivox.org/api/feed/audiobooks"
 MAX_METADATA_BYTES = 2_000_000
 INTRO_ESTIMATE_BYTES = 256_000
 TELEPHONE_BYTES_PER_SECOND = 8_000
+DECODED_PCM_BYTES_PER_SECOND = 96_000
+MINIMUM_AUDIO_DURATION_RATIO = 0.8
+MAXIMUM_AUDIO_DURATION_RATIO = 1.2
 
 
 def normalize_story_text(value: Any) -> str:
@@ -228,6 +231,22 @@ class StorageLimitError(RuntimeError):
     pass
 
 
+def valid_story_audio(item: ContentItem, path: Path) -> bool:
+    """Validate raw mu-law size against catalog duration, not just existence."""
+    if item.duration_seconds is None or item.duration_seconds <= 0:
+        return False
+    try:
+        actual = path.stat().st_size if path.is_file() else 0
+    except OSError:
+        return False
+    expected = item.duration_seconds * TELEPHONE_BYTES_PER_SECOND
+    return (
+        expected * MINIMUM_AUDIO_DURATION_RATIO
+        <= actual
+        <= expected * MAXIMUM_AUDIO_DURATION_RATIO
+    )
+
+
 class StoriesService:
     name = "stories"
     failure_text = (
@@ -345,7 +364,12 @@ class StoriesService:
             raise StorageLimitError(
                 f"story would exceed the {format_bytes(stats.limit_bytes)} library limit"
             )
-        temporary_peak = source_bytes + output_bytes + INTRO_ESTIMATE_BYTES
+        # FFmpeg writes 48 kHz mono 16-bit PCM, and SoX peak normalization may
+        # need another PCM-sized temporary pass in addition to the final ulaw.
+        pcm_work_bytes = duration_seconds * DECODED_PCM_BYTES_PER_SECOND * 2
+        temporary_peak = (
+            source_bytes + pcm_work_bytes + output_bytes + INTRO_ESTIMATE_BYTES
+        )
         if stats.disk_free_bytes - temporary_peak < stats.minimum_free_bytes:
             raise StorageLimitError(
                 f"story would reduce free disk below {format_bytes(stats.minimum_free_bytes)}"
@@ -442,8 +466,17 @@ class StoriesService:
             downloaded, _ = self._download(candidate, work / source_name)
             converted = work / audio_name
             self.converter.convert_long_form(downloaded, converted)
-            if not converted.is_file() or converted.stat().st_size == 0:
-                raise RuntimeError("story conversion produced no audio")
+            expected = candidate.duration_seconds * TELEPHONE_BYTES_PER_SECOND
+            actual = converted.stat().st_size if converted.is_file() else 0
+            if not (
+                expected * MINIMUM_AUDIO_DURATION_RATIO
+                <= actual
+                <= expected * MAXIMUM_AUDIO_DURATION_RATIO
+            ):
+                raise RuntimeError(
+                    "story conversion duration mismatch: "
+                    f"expected about {format_bytes(expected)}, got {format_bytes(actual)}"
+                )
             atomic_publish(converted, destination)
             source_filename: str | None = None
             if self.keep_source_audio:
@@ -515,7 +548,9 @@ class StoriesService:
             )
             if not inserted:
                 duplicates += 1
-                if item.audio_filename and (self.audio_dir / item.audio_filename).is_file():
+                if item.audio_filename and valid_story_audio(
+                    item, self.audio_dir / item.audio_filename
+                ):
                     continue
                 # A prior interrupted/failed import leaves metadata for review,
                 # but refresh must be able to repair it instead of treating it
@@ -566,6 +601,7 @@ class StoriesService:
             recent_exclusion_count=int(self.settings.get("recent_exclusion_count", 20)),
             audio_root=self.audio_dir,
             record_play=record_play,
+            audio_validator=valid_story_audio,
         )
         if item is None:
             raise ServiceUnavailableError("No enabled, playable stories are available")
@@ -576,8 +612,7 @@ class StoriesService:
             1
             for item in self.library.list_items(self.name, enabled_only=True)
             if item.audio_filename
-            and (self.audio_dir / item.audio_filename).is_file()
-            and (self.audio_dir / item.audio_filename).stat().st_size > 0
+            and valid_story_audio(item, self.audio_dir / item.audio_filename)
         )
 
 
