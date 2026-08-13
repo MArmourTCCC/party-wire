@@ -406,6 +406,7 @@ class ContentLibrary:
         audio_root: Path | None = None,
         record_play: bool = True,
         chooser: Callable[[list[ContentItem]], ContentItem] = random.choice,
+        audio_validator: Callable[[ContentItem, Path], bool] | None = None,
     ) -> ContentItem | None:
         """Choose fairly and optionally record the play in one write transaction."""
         if not self.path.exists():
@@ -419,13 +420,21 @@ class ContentLibrary:
             ).fetchall()
             items = [self._item(row) for row in rows]
             if audio_root is not None:
-                items = [
-                    item
-                    for item in items
-                    if item.audio_filename
-                    and (audio_root / item.audio_filename).is_file()
-                    and (audio_root / item.audio_filename).stat().st_size > 0
-                ]
+                if audio_validator is not None:
+                    items = [
+                        item
+                        for item in items
+                        if item.audio_filename
+                        and audio_validator(item, audio_root / item.audio_filename)
+                    ]
+                else:
+                    items = [
+                        item
+                        for item in items
+                        if item.audio_filename
+                        and (audio_root / item.audio_filename).is_file()
+                        and (audio_root / item.audio_filename).stat().st_size > 0
+                    ]
             if not items:
                 return None
 

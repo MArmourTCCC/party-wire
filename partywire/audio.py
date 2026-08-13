@@ -64,11 +64,53 @@ class SoxConverter:
             detail = result.stderr.strip() or f"exit status {result.returncode}"
             raise AudioError(f"SoX conversion failed: {detail}")
 
-    def convert_long_form(self, input_path: Path, output_path: Path) -> None:
-        """Normalize prerecorded speech and convert it without a short TTS timeout."""
+    def convert_long_form(
+        self,
+        input_path: Path,
+        output_path: Path,
+        *,
+        ffmpeg_executable: str = "ffmpeg",
+    ) -> None:
+        """Decode prerecorded media reliably, then create telephone-ready audio."""
+        decoded_path = output_path.with_name(f".{output_path.stem}-decoded.wav")
+        decode_command = [
+            ffmpeg_executable,
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(input_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+            str(decoded_path),
+        ]
+        try:
+            decode_result = subprocess.run(
+                decode_command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=1800,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise AudioError(f"Could not decode long-form audio with FFmpeg: {exc}") from exc
+        if decode_result.returncode != 0:
+            detail = decode_result.stderr.strip() or f"exit status {decode_result.returncode}"
+            decoded_path.unlink(missing_ok=True)
+            raise AudioError(f"Long-form FFmpeg decoding failed: {detail}")
+        if not decoded_path.is_file() or decoded_path.stat().st_size == 0:
+            decoded_path.unlink(missing_ok=True)
+            raise AudioError("FFmpeg produced empty long-form audio")
+
         command = [
             self.executable,
-            str(input_path),
+            str(decoded_path),
             "-r",
             "8000",
             "-c",
@@ -92,6 +134,8 @@ class SoxConverter:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise AudioError(f"Could not convert long-form audio with SoX: {exc}") from exc
+        finally:
+            decoded_path.unlink(missing_ok=True)
         if result.returncode != 0:
             detail = result.stderr.strip() or f"exit status {result.returncode}"
             raise AudioError(f"Long-form SoX conversion failed: {detail}")
@@ -196,7 +240,12 @@ def atomic_publish(source: Path, destination: Path) -> None:
 
 
 class AudioPublisher:
-    def __init__(self, tts_provider: object, converter: SoxConverter, logger: logging.Logger) -> None:
+    def __init__(
+        self,
+        tts_provider: object,
+        converter: SoxConverter,
+        logger: logging.Logger,
+    ) -> None:
         self.tts_provider = tts_provider
         self.converter = converter
         self.logger = logger

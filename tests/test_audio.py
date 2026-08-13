@@ -3,10 +3,11 @@ from __future__ import annotations
 import logging
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from partywire.audio import AudioError, AudioPublisher, atomic_publish
+from partywire.audio import AudioError, AudioPublisher, SoxConverter, atomic_publish
 
 
 def test_atomic_publish_replaces_complete_audio(tmp_path: Path) -> None:
@@ -186,3 +187,28 @@ def test_sequence_reuses_prepared_segments_without_synthesizing_them(
 
     assert tts.calls == ["A local joke."]
     assert destination.read_bytes() == b"ulaw-audio"
+
+
+def test_long_form_conversion_decodes_with_ffmpeg_before_sox(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "story.mp3"
+    destination = tmp_path / "story.ulaw"
+    source.write_bytes(b"mp3")
+    commands: list[list[str]] = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        output = Path(command[-1] if command[0] == "ffmpeg" else command[10])
+        output.write_bytes(b"decoded" if command[0] == "ffmpeg" else b"ulaw")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr("partywire.audio.subprocess.run", run)
+
+    SoxConverter().convert_long_form(source, destination)
+
+    assert commands[0][0] == "ffmpeg"
+    assert commands[1][0] == "sox"
+    assert commands[1][1].endswith("-decoded.wav")
+    assert destination.read_bytes() == b"ulaw"
+    assert not (tmp_path / ".story-decoded.wav").exists()

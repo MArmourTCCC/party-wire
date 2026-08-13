@@ -41,10 +41,11 @@ services:
     item, _ = library.add(
         service="stories", source="test", source_id="1", setup=None, punchline=None,
         full_text="Local story", category="children", content_hash="hash",
+        duration_seconds=1,
     )
     audio_dir = tmp_path / "audio/generated/stories"
     (audio_dir / "intros").mkdir(parents=True)
-    (audio_dir / "000001.ulaw").write_bytes(b"story")
+    (audio_dir / "000001.ulaw").write_bytes(b"s" * 8_000)
     (audio_dir / "intros/000001.ulaw").write_bytes(b"intro")
     library.set_story_media(
         "stories", item.id, audio_filename="000001.ulaw",
