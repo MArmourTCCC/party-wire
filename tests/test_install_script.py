@@ -28,3 +28,14 @@ def test_installer_seeds_but_never_overwrites_local_configuration() -> None:
     assert '"$PROJECT_DIR/config/services.yaml"' in installer
     assert "Deployment configuration is deliberately untracked" in installer
     assert "placeholder coordinates must be configured" in installer
+
+
+def test_installer_adds_narrow_joke_agi_permissions_and_timer() -> None:
+    installer = Path("scripts/install.sh").read_text(encoding="utf-8")
+
+    assert '"$PROJECT_DIR/cache/jokes"' in installer
+    assert "setfacl" in installer
+    assert "ASTERISK_USER" in installer
+    assert "partywire-joke-agi" in installer
+    assert "partywire-jokes.timer" in installer
+    assert '"$PROJECT_DIR/bin/partywire" jokes --refresh' not in installer

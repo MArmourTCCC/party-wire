@@ -25,7 +25,13 @@ def app_config(tmp_path: Path) -> PartyWireConfig:
                 "longitude": 0.0,
                 "units": "fahrenheit",
                 "cache_seconds": 300,
-            }
+            },
+            "jokes": {
+                "enabled": True,
+                "provider": "jokeapi",
+                "minimum_library_size": 50,
+                "recent_exclusion_count": 10,
+            },
         },
         source_path=tmp_path / "config" / "services.yaml",
     )

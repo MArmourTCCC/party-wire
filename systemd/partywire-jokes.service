@@ -1,0 +1,26 @@
+[Unit]
+Description=Refresh the Party Wire Dial-a-Joke library
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=partywire
+Group=partywire
+WorkingDirectory=/opt/partywire
+ExecStart=/opt/partywire/venv/bin/python -m partywire.runner jokes --refresh
+Environment=PARTYWIRE_CONFIG=/opt/partywire/config/services.yaml
+UMask=0022
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/partywire/cache/jokes /opt/partywire/audio/generated /opt/partywire/logs
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -16,7 +16,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all
+apt-get install -y python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all acl
 
 if ! getent group partywire >/dev/null 2>&1; then
     addgroup --system partywire
@@ -48,9 +48,39 @@ install -d -o partywire -g partywire -m 0755 \
     "$PROJECT_DIR/audio/static" \
     "$PROJECT_DIR/logs" \
     "$PROJECT_DIR/voices"
+install -d -o partywire -g partywire -m 0770 "$PROJECT_DIR/cache/jokes"
+install -d -o partywire -g partywire -m 0755 "$PROJECT_DIR/audio/generated/jokes"
 chown -R partywire:partywire \
     "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/logs" "$PROJECT_DIR/voices"
-chmod 0755 "$PROJECT_DIR/bin/partywire" "$PROJECT_DIR/scripts/install.sh"
+chmod 0755 \
+    "$PROJECT_DIR/bin/partywire" \
+    "$PROJECT_DIR/bin/partywire-joke-agi" \
+    "$PROJECT_DIR/scripts/install.sh"
+
+# The live AGI needs write access only to the joke library so it can record
+# selections. An ACL avoids world-writable state and does not require an
+# Asterisk restart to pick up supplementary group membership.
+ASTERISK_RUNTIME_USER=${ASTERISK_USER:-}
+if [ -z "$ASTERISK_RUNTIME_USER" ]; then
+    ASTERISK_RUNTIME_USER=$(ps -eo user=,comm= 2>/dev/null | \
+        awk '$2 == "asterisk" { print $1; exit }')
+fi
+if [ -z "$ASTERISK_RUNTIME_USER" ] && getent passwd asterisk >/dev/null 2>&1; then
+    ASTERISK_RUNTIME_USER=asterisk
+fi
+if [ -n "$ASTERISK_RUNTIME_USER" ] && [ "$ASTERISK_RUNTIME_USER" != "root" ]; then
+    if ! getent passwd "$ASTERISK_RUNTIME_USER" >/dev/null 2>&1; then
+        echo "ASTERISK_USER names an unknown account: $ASTERISK_RUNTIME_USER" >&2
+        exit 1
+    fi
+    setfacl -m "u:$ASTERISK_RUNTIME_USER:r" "$PROJECT_DIR/config/services.yaml"
+    setfacl -m "u:$ASTERISK_RUNTIME_USER:rwx" \
+        -m "d:u:$ASTERISK_RUNTIME_USER:rwx" "$PROJECT_DIR/cache/jokes"
+    echo "Granted $ASTERISK_RUNTIME_USER access to the Dial-a-Joke selector state."
+elif [ -z "$ASTERISK_RUNTIME_USER" ]; then
+    echo "Could not detect the Asterisk runtime account." >&2
+    echo "Rerun with ASTERISK_USER=account before enabling extension 611." >&2
+fi
 
 TTS_PROVIDER=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
     'from partywire.config import load_config; print(load_config().tts.provider)')
@@ -98,6 +128,10 @@ install -m 0644 "$PROJECT_DIR/systemd/partywire-weather.service" \
     /etc/systemd/system/partywire-weather.service
 install -m 0644 "$PROJECT_DIR/systemd/partywire-weather.timer" \
     /etc/systemd/system/partywire-weather.timer
+install -m 0644 "$PROJECT_DIR/systemd/partywire-jokes.service" \
+    /etc/systemd/system/partywire-jokes.service
+install -m 0644 "$PROJECT_DIR/systemd/partywire-jokes.timer" \
+    /etc/systemd/system/partywire-jokes.timer
 ln -sfn "$PROJECT_DIR/bin/partywire" /usr/local/bin/partywire
 
 ASTERISK_SOUND_DIR=${ASTERISK_SOUND_DIR:-/var/lib/asterisk/sounds}
@@ -127,6 +161,22 @@ else
     fi
 fi
 
+JOKES_ENABLED=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+    'from partywire.config import load_config; print("yes" if load_config().services.get("jokes", {}).get("enabled", False) else "no")')
+if [ "$JOKES_ENABLED" = "yes" ]; then
+    # Create the schema and short failure prompt, but leave the first network
+    # import as an explicit operator action.
+    if ! runuser -u partywire -- "$PROJECT_DIR/bin/partywire" jokes; then
+        echo "Could not initialize Dial-a-Joke; run it manually after checking TTS." >&2
+    fi
+    systemctl enable --now partywire-jokes.timer
+else
+    systemctl disable --now partywire-jokes.timer >/dev/null 2>&1 || true
+    echo "Dial-a-Joke is not enabled in services.yaml; its timer was not enabled."
+fi
+
 echo "Party Wire installation complete."
 echo "Edit $PROJECT_DIR/config/services.yaml, then test with:"
 echo "  sudo -u partywire $PROJECT_DIR/bin/partywire weather --text-only"
+echo "Populate Dial-a-Joke explicitly with:"
+echo "  sudo -u partywire $PROJECT_DIR/bin/partywire jokes --refresh"

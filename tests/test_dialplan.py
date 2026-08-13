@@ -9,3 +9,12 @@ def test_weather_dialplan_appends_live_time_after_cached_audio() -> None:
     hangup = dialplan.index("Hangup()")
 
     assert playback < live_time < hangup
+
+
+def test_joke_dialplan_uses_local_agi_and_unavailable_fallback() -> None:
+    dialplan = Path("asterisk/extensions_partywire.conf").read_text(encoding="utf-8")
+
+    assert "exten => 611,1,Answer()" in dialplan
+    assert "AGI(/opt/partywire/bin/partywire-joke-agi)" in dialplan
+    assert "Playback(${PARTYWIRE_JOKE})" in dialplan
+    assert "Playback(partywire/jokes-unavailable)" in dialplan

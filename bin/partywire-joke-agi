@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+PARTYWIRE_ROOT=/opt/partywire
+cd "$PARTYWIRE_ROOT"
+exec "$PARTYWIRE_ROOT/venv/bin/python" -m partywire.joke_agi
