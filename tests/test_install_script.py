@@ -39,3 +39,13 @@ def test_installer_adds_narrow_joke_agi_permissions_and_timer() -> None:
     assert "partywire-joke-agi" in installer
     assert "partywire-jokes.timer" in installer
     assert '"$PROJECT_DIR/bin/partywire" jokes --refresh' not in installer
+
+
+def test_installer_adds_story_directories_agi_timer_without_importing() -> None:
+    installer = Path("scripts/install.sh").read_text(encoding="utf-8")
+
+    assert '"$PROJECT_DIR/cache/stories"' in installer
+    assert '"$PROJECT_DIR/media/stories/source"' in installer
+    assert "partywire-story-agi" in installer
+    assert "partywire-stories.timer" in installer
+    assert '"$PROJECT_DIR/bin/partywire" stories refresh' not in installer

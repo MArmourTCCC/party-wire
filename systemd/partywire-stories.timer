@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Party Wire Dial-a-Story weekly
+
+[Timer]
+OnCalendar=Wed *-*-* 03:00:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=partywire-stories.service
+
+[Install]
+WantedBy=timers.target

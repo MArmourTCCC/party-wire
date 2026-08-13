@@ -1,0 +1,4 @@
+#!/opt/partywire/venv/bin/python
+from partywire.story_agi import main
+
+raise SystemExit(main())
