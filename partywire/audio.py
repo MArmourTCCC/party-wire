@@ -64,6 +64,38 @@ class SoxConverter:
             detail = result.stderr.strip() or f"exit status {result.returncode}"
             raise AudioError(f"SoX conversion failed: {detail}")
 
+    def convert_long_form(self, input_path: Path, output_path: Path) -> None:
+        """Normalize prerecorded speech and convert it without a short TTS timeout."""
+        command = [
+            self.executable,
+            str(input_path),
+            "-r",
+            "8000",
+            "-c",
+            "1",
+            "-e",
+            "mu-law",
+            "-t",
+            "ul",
+            str(output_path),
+            "gain",
+            "-n",
+            "-3",
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=1800,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise AudioError(f"Could not convert long-form audio with SoX: {exc}") from exc
+        if result.returncode != 0:
+            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            raise AudioError(f"Long-form SoX conversion failed: {detail}")
+
     def concatenate(
         self,
         input_paths: list[Path],

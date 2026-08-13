@@ -46,15 +46,23 @@ install -d -o partywire -g partywire -m 0755 \
     "$PROJECT_DIR/audio" \
     "$PROJECT_DIR/audio/generated" \
     "$PROJECT_DIR/audio/static" \
+    "$PROJECT_DIR/media" \
     "$PROJECT_DIR/logs" \
     "$PROJECT_DIR/voices"
 install -d -o partywire -g partywire -m 0770 "$PROJECT_DIR/cache/jokes"
 install -d -o partywire -g partywire -m 0755 "$PROJECT_DIR/audio/generated/jokes"
+install -d -o partywire -g partywire -m 0770 "$PROJECT_DIR/cache/stories"
+install -d -o partywire -g partywire -m 0755 \
+    "$PROJECT_DIR/media/stories/source" \
+    "$PROJECT_DIR/audio/generated/stories" \
+    "$PROJECT_DIR/audio/generated/stories/intros"
 chown -R partywire:partywire \
-    "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/logs" "$PROJECT_DIR/voices"
+    "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/media" \
+    "$PROJECT_DIR/logs" "$PROJECT_DIR/voices"
 chmod 0755 \
     "$PROJECT_DIR/bin/partywire" \
     "$PROJECT_DIR/bin/partywire-joke-agi" \
+    "$PROJECT_DIR/bin/partywire-story-agi" \
     "$PROJECT_DIR/scripts/install.sh"
 
 # The live AGI needs write access only to the joke library so it can record
@@ -76,7 +84,9 @@ if [ -n "$ASTERISK_RUNTIME_USER" ] && [ "$ASTERISK_RUNTIME_USER" != "root" ]; th
     setfacl -m "u:$ASTERISK_RUNTIME_USER:r" "$PROJECT_DIR/config/services.yaml"
     setfacl -m "u:$ASTERISK_RUNTIME_USER:rwx" \
         -m "d:u:$ASTERISK_RUNTIME_USER:rwx" "$PROJECT_DIR/cache/jokes"
-    echo "Granted $ASTERISK_RUNTIME_USER access to the Dial-a-Joke selector state."
+    setfacl -m "u:$ASTERISK_RUNTIME_USER:rwx" \
+        -m "d:u:$ASTERISK_RUNTIME_USER:rwx" "$PROJECT_DIR/cache/stories"
+    echo "Granted $ASTERISK_RUNTIME_USER access to the local selector state."
 elif [ -z "$ASTERISK_RUNTIME_USER" ]; then
     echo "Could not detect the Asterisk runtime account." >&2
     echo "Rerun with ASTERISK_USER=account before enabling extension 611." >&2
@@ -132,6 +142,10 @@ install -m 0644 "$PROJECT_DIR/systemd/partywire-jokes.service" \
     /etc/systemd/system/partywire-jokes.service
 install -m 0644 "$PROJECT_DIR/systemd/partywire-jokes.timer" \
     /etc/systemd/system/partywire-jokes.timer
+install -m 0644 "$PROJECT_DIR/systemd/partywire-stories.service" \
+    /etc/systemd/system/partywire-stories.service
+install -m 0644 "$PROJECT_DIR/systemd/partywire-stories.timer" \
+    /etc/systemd/system/partywire-stories.timer
 ln -sfn "$PROJECT_DIR/bin/partywire" /usr/local/bin/partywire
 
 ASTERISK_SOUND_DIR=${ASTERISK_SOUND_DIR:-/var/lib/asterisk/sounds}
@@ -175,8 +189,24 @@ else
     echo "Dial-a-Joke is not enabled in services.yaml; its timer was not enabled."
 fi
 
+STORIES_ENABLED=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+    'from partywire.config import load_config; print("yes" if load_config().services.get("stories", {}).get("enabled", False) else "no")')
+if [ "$STORIES_ENABLED" = "yes" ]; then
+    # Initialize local state and fallback audio only. Story downloads remain an
+    # explicit operator action so installation cannot unexpectedly fill storage.
+    if ! runuser -u partywire -- "$PROJECT_DIR/bin/partywire" stories init; then
+        echo "Could not initialize Dial-a-Story; check its configuration." >&2
+    fi
+    systemctl enable --now partywire-stories.timer
+else
+    systemctl disable --now partywire-stories.timer >/dev/null 2>&1 || true
+    echo "Dial-a-Story is not enabled in services.yaml; its timer was not enabled."
+fi
+
 echo "Party Wire installation complete."
 echo "Edit $PROJECT_DIR/config/services.yaml, then test with:"
 echo "  sudo -u partywire $PROJECT_DIR/bin/partywire weather --text-only"
 echo "Populate Dial-a-Joke explicitly with:"
 echo "  sudo -u partywire $PROJECT_DIR/bin/partywire jokes --refresh"
+echo "Populate Dial-a-Story explicitly with:"
+echo "  sudo -u partywire $PROJECT_DIR/bin/partywire stories refresh"

@@ -2,6 +2,7 @@ system:
   timezone: America/New_York
   temp_dir: /opt/partywire/cache
   audio_dir: /opt/partywire/audio/generated
+  media_dir: /opt/partywire/media
   static_audio_dir: /opt/partywire/audio/static
   log_dir: /opt/partywire/logs
 
@@ -35,3 +36,23 @@ services:
     outro_text: "Thanks for calling Party Wire."
     outro_pause_seconds: 0.8
     closing_pause_seconds: 0.6
+
+  stories:
+    enabled: true
+    provider: librivox
+    # Only these manually approved children's collections are searched. Add
+    # other LibriVox collection IDs after reviewing their catalog pages.
+    collection_ids: [17979]
+    minimum_duration_seconds: 180
+    maximum_duration_seconds: 1200
+    recent_exclusion_count: 20
+    import_limit: 25
+    maximum_library_items: 250
+    maximum_source_file_mb: 32
+    # Conservative defaults for a 16 GB SD card. Both limits are enforced:
+    # imports stop at 4 GB of story media or when less than 2 GB disk remains.
+    maximum_storage_mb: 4096
+    minimum_free_space_mb: 2048
+    keep_source_audio: false
+    title_blacklist: []
+    author_blacklist: []

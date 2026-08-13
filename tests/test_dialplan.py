@@ -18,3 +18,13 @@ def test_joke_dialplan_uses_local_agi_and_unavailable_fallback() -> None:
     assert "AGI(/opt/partywire/bin/partywire-joke-agi)" in dialplan
     assert "Playback(${PARTYWIRE_JOKE})" in dialplan
     assert "Playback(partywire/jokes-unavailable)" in dialplan
+
+
+def test_story_dialplan_uses_local_intro_story_and_fallback() -> None:
+    dialplan = Path("asterisk/extensions_partywire.conf").read_text(encoding="utf-8")
+
+    assert "exten => 612,1,Answer()" in dialplan
+    assert "AGI(/opt/partywire/bin/partywire-story-agi)" in dialplan
+    assert "Playback(${PARTYWIRE_STORY_INTRO})" in dialplan
+    assert "Playback(${PARTYWIRE_STORY})" in dialplan
+    assert "Playback(partywire/stories-unavailable)" in dialplan
