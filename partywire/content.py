@@ -23,6 +23,7 @@ class ContentItem:
     enabled: bool
     audio_filename: str | None
     content_hash: str
+    audio_hash: str | None
     created_at: float
     updated_at: float
     last_played_at: float | None
@@ -72,6 +73,7 @@ class ContentLibrary:
                     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
                     audio_filename TEXT,
                     content_hash TEXT NOT NULL,
+                    audio_hash TEXT,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     last_played_at REAL,
@@ -96,9 +98,18 @@ class ContentLibrary:
                 );
                 """
             )
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(content_items)")
+            }
+            if "audio_hash" not in columns:
+                connection.execute(
+                    "ALTER TABLE content_items ADD COLUMN audio_hash TEXT"
+                )
 
     @staticmethod
     def _item(row: sqlite3.Row) -> ContentItem:
+        audio_hash_value = row["audio_hash"] if "audio_hash" in row.keys() else None
         return ContentItem(
             id=int(row["id"]),
             service=str(row["service"]),
@@ -113,6 +124,9 @@ class ContentLibrary:
                 str(row["audio_filename"]) if row["audio_filename"] is not None else None
             ),
             content_hash=str(row["content_hash"]),
+            audio_hash=(
+                str(audio_hash_value) if audio_hash_value is not None else None
+            ),
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
             last_played_at=(
@@ -185,13 +199,32 @@ class ContentLibrary:
             )
         return cursor.rowcount == 1
 
-    def set_audio_filename(self, service: str, item_id: int, filename: str) -> None:
+    def set_audio_filename(
+        self,
+        service: str,
+        item_id: int,
+        filename: str,
+        *,
+        audio_hash: str | None = None,
+    ) -> None:
         with self._connect() as connection:
             connection.execute(
-                "UPDATE content_items SET audio_filename = ?, updated_at = ? "
+                "UPDATE content_items SET audio_filename = ?, audio_hash = ?, updated_at = ? "
                 "WHERE service = ? AND id = ?",
-                (filename, self.clock(), service, item_id),
+                (filename, audio_hash, self.clock(), service, item_id),
             )
+
+    def disable_items(self, service: str, item_ids: list[int]) -> int:
+        if not item_ids:
+            return 0
+        placeholders = ",".join("?" for _ in item_ids)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                f"UPDATE content_items SET enabled = 0, updated_at = ? "  # noqa: S608
+                f"WHERE service = ? AND enabled = 1 AND id IN ({placeholders})",
+                (self.clock(), service, *item_ids),
+            )
+        return cursor.rowcount
 
     def set_state(self, service: str, key: str, value: str) -> None:
         with self._connect() as connection:
@@ -315,10 +348,17 @@ class ContentLibrary:
             return selected
 
     def audio_items_needing_generation(
-        self, service: str, audio_root: Path
+        self,
+        service: str,
+        audio_root: Path,
+        *,
+        expected_audio_hash: str | None = None,
     ) -> Iterable[ContentItem]:
         for item in self.list_items(service, enabled_only=True):
             if not item.audio_filename:
+                yield item
+                continue
+            if expected_audio_hash is not None and item.audio_hash != expected_audio_hash:
                 yield item
                 continue
             path = audio_root / item.audio_filename

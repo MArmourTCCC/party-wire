@@ -172,6 +172,7 @@ def run_jokes(config: PartyWireConfig, args: argparse.Namespace, logger: object)
         print(
             f"Fetched {result.fetched}; accepted {result.accepted}; "
             f"rejected {result.rejected}; duplicates {result.duplicates}; "
+            f"disabled by audit {result.disabled_by_audit}; "
             f"generated {result.generated}; generation failures {result.generation_failures}."
         )
     return 0 if result.success else 1

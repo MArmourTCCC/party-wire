@@ -129,6 +129,13 @@ services:
     provider: jokeapi
     minimum_library_size: 50
     recent_exclusion_count: 10
+    intro_text: Here's your joke.
+    lead_in_seconds: 0.4
+    intro_pause_seconds: 0.7
+    punchline_pause_seconds: 1.8
+    outro_text: Thanks for calling Party Wire.
+    outro_pause_seconds: 0.9
+    closing_pause_seconds: 0.6
 """,
         encoding="utf-8",
     )
@@ -137,3 +144,4 @@ services:
 
     assert config.service("jokes")["provider"] == "jokeapi"
     assert config.service("jokes")["minimum_library_size"] == 50
+    assert config.service("jokes")["punchline_pause_seconds"] == 1.8

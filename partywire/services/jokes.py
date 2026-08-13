@@ -26,7 +26,7 @@ JOKEAPI_URL = "https://v2.jokeapi.dev/joke/Misc,Pun,Christmas"
 MAX_RESPONSE_BYTES = 1_000_000
 PROVIDER_BATCH_SIZE = 10
 MAX_REFRESH_REQUESTS = 20
-JOKE_PAUSE_SECONDS = 1.35
+AUDIO_PROFILE_VERSION = 2
 
 # JokeAPI's safe mode and blacklist flags are the first layer. These small,
 # intentionally conservative lists are the local, auditable second layer.
@@ -41,6 +41,7 @@ PROHIBITED_TERMS = {
     "black",
     "blind",
     "boyfriend",
+    "crime",
     "cocaine",
     "dating",
     "dead",
@@ -50,6 +51,7 @@ PROHIBITED_TERMS = {
     "disabled",
     "divorce",
     "drunk",
+    "exorcist",
     "fuck",
     "gay",
     "girlfriend",
@@ -57,18 +59,24 @@ PROHIBITED_TERMS = {
     "husband",
     "jew",
     "kill",
+    "killed",
     "knife",
     "lesbian",
     "marijuana",
     "murder",
+    "murdered",
     "muslim",
     "naked",
     "porn",
+    "prick",
+    "pricks",
     "republican",
     "sex",
     "shoot",
+    "shot",
     "shit",
     "slut",
+    "weapon",
     "vodka",
     "wife",
     "wine",
@@ -76,9 +84,20 @@ PROHIBITED_TERMS = {
 }
 PROHIBITED_PHRASES = {
     "adult film",
+    "dad, come back",
+    "drug dealer",
+    "energy drink",
+    "ex axis",
     "go to hell",
+    "laced them",
     "one night stand",
+    "past relationship",
+    "red bull",
+    "relationship status",
     "sexual relationship",
+    "trickle down",
+    "walked into a bar",
+    "walks into a bar",
 }
 _PUNCTUATION_TRANSLATION = str.maketrans(
     {
@@ -124,6 +143,13 @@ def is_kid_safe(
     if any(phrase in folded for phrase in PROHIBITED_PHRASES):
         return False
     words = set(re.findall(r"[a-z]+", folded))
+    prohibited_roots = (
+        "assault",
+        "explod",
+        "relationship",
+    )
+    if any(word.startswith(prohibited_roots) for word in words):
+        return False
     return not bool(words & PROHIBITED_TERMS)
 
 
@@ -262,6 +288,7 @@ class MaintenanceResult:
     duplicates: int = 0
     generated: int = 0
     generation_failures: int = 0
+    disabled_by_audit: int = 0
 
 
 class JokesService:
@@ -303,6 +330,42 @@ class JokesService:
         return int(self.settings.get("recent_exclusion_count", 10))
 
     @property
+    def intro_text(self) -> str:
+        return str(self.settings.get("intro_text", "Here's your joke.")).strip()
+
+    @property
+    def outro_text(self) -> str:
+        return str(
+            self.settings.get("outro_text", "Thanks for calling Party Wire.")
+        ).strip()
+
+    def _seconds(self, key: str, default: float) -> float:
+        return float(self.settings.get(key, default))
+
+    @property
+    def render_profile_hash(self) -> str:
+        profile = {
+            "version": AUDIO_PROFILE_VERSION,
+            "intro_text": self.intro_text,
+            "outro_text": self.outro_text,
+            "lead_in_seconds": self._seconds("lead_in_seconds", 0.4),
+            "intro_pause_seconds": self._seconds("intro_pause_seconds", 0.7),
+            "punchline_pause_seconds": self._seconds(
+                "punchline_pause_seconds", 1.5
+            ),
+            "outro_pause_seconds": self._seconds("outro_pause_seconds", 0.8),
+            "closing_pause_seconds": self._seconds("closing_pause_seconds", 0.6),
+            "tts": {
+                "provider": self.config.tts.provider,
+                "voice": self.config.tts.voice,
+                "rate": self.config.tts.rate,
+                "length_scale": self.config.tts.length_scale,
+            },
+        }
+        encoded = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    @property
     def unavailable_path(self) -> Path:
         return self.config.system.audio_dir / "jokes-unavailable.ulaw"
 
@@ -323,6 +386,34 @@ class JokesService:
                 raise ConfigurationError(
                     f"services.jokes.{key} must be between {minimum} and {maximum}"
                 )
+        for key, default in (
+            ("lead_in_seconds", 0.4),
+            ("intro_pause_seconds", 0.7),
+            ("punchline_pause_seconds", 1.5),
+            ("outro_pause_seconds", 0.8),
+            ("closing_pause_seconds", 0.6),
+        ):
+            try:
+                value = float(self.settings.get(key, default))
+            except (TypeError, ValueError) as exc:
+                raise ConfigurationError(
+                    f"services.jokes.{key} must be numeric"
+                ) from exc
+            if not 0 <= value <= 10:
+                raise ConfigurationError(
+                    f"services.jokes.{key} must be between 0 and 10 seconds"
+                )
+        for key, default in (
+            ("intro_text", "Here's your joke."),
+            ("outro_text", "Thanks for calling Party Wire."),
+        ):
+            value = self.settings.get(key, default)
+            if not isinstance(value, str):
+                raise ConfigurationError(f"services.jokes.{key} must be text")
+            if len(value) > 200:
+                raise ConfigurationError(
+                    f"services.jokes.{key} cannot exceed 200 characters"
+                )
 
     def _require_enabled(self) -> None:
         if not self.enabled:
@@ -340,25 +431,92 @@ class JokesService:
             self.logger.exception("Could not generate Dial-a-Joke unavailable prompt")
             return 1
 
+    def _audit_existing_library(self) -> int:
+        unsafe_ids = [
+            item.id
+            for item in self.library.list_items(self.name, enabled_only=True)
+            if not is_kid_safe(item.full_text, category=item.category)
+        ]
+        disabled = self.library.disable_items(self.name, unsafe_ids)
+        if disabled:
+            self.logger.warning(
+                "Disabled %d existing joke(s) rejected by the current safety policy",
+                disabled,
+            )
+        return disabled
+
+    def _audio_sequence(
+        self, item: ContentItem
+    ) -> tuple[list[str], list[float]]:
+        texts: list[str] = []
+        pauses: list[float] = []
+
+        def append(text: str, pause_before: float | None = None) -> None:
+            if not text:
+                return
+            if texts:
+                pauses.append(0 if pause_before is None else pause_before)
+            texts.append(text)
+
+        append(self.intro_text)
+        if item.setup and item.punchline:
+            append(
+                item.setup,
+                self._seconds("intro_pause_seconds", 0.7)
+                if self.intro_text
+                else None,
+            )
+            append(
+                item.punchline,
+                self._seconds("punchline_pause_seconds", 1.5),
+            )
+        else:
+            append(
+                item.full_text,
+                self._seconds("intro_pause_seconds", 0.7)
+                if self.intro_text
+                else None,
+            )
+        append(
+            self.outro_text,
+            self._seconds("outro_pause_seconds", 0.8),
+        )
+        return texts, pauses
+
     def _generate_missing_audio(self) -> tuple[int, int]:
         if self.publisher is None:
             return 0, 0
         generated = 0
         failures = 0
         self.audio_dir.mkdir(parents=True, exist_ok=True)
-        for item in self.library.audio_items_needing_generation(self.name, self.audio_dir):
+        audio_hash = self.render_profile_hash
+        items = self.library.audio_items_needing_generation(
+            self.name,
+            self.audio_dir,
+            expected_audio_hash=audio_hash,
+        )
+        for item in items:
             filename = f"{item.id:06d}.ulaw"
             destination = self.audio_dir / filename
             try:
-                if item.setup and item.punchline:
-                    self.publisher.publish_segments(
-                        [item.setup, item.punchline],
-                        destination,
-                        pause_seconds=JOKE_PAUSE_SECONDS,
-                    )
-                else:
-                    self.publisher.publish(item.full_text, destination)
-                self.library.set_audio_filename(self.name, item.id, filename)
+                texts, pauses = self._audio_sequence(item)
+                self.publisher.publish_sequence(
+                    texts,
+                    destination,
+                    pauses_seconds=pauses,
+                    leading_silence_seconds=self._seconds(
+                        "lead_in_seconds", 0.4
+                    ),
+                    trailing_silence_seconds=self._seconds(
+                        "closing_pause_seconds", 0.6
+                    ),
+                )
+                self.library.set_audio_filename(
+                    self.name,
+                    item.id,
+                    filename,
+                    audio_hash=audio_hash,
+                )
                 generated += 1
             except Exception:
                 failures += 1
@@ -371,16 +529,21 @@ class JokesService:
         self.library.set_state(
             self.name, "recent_exclusion_count", str(self.recent_exclusion_count)
         )
+        disabled = self._audit_existing_library()
         prompt_failures = self._ensure_unavailable_audio()
         generated, failures = self._generate_missing_audio()
         failures += prompt_failures
         self.logger.info(
-            "Joke maintenance: generated=%d generation_failures=%d", generated, failures
+            "Joke maintenance: generated=%d generation_failures=%d disabled_by_audit=%d",
+            generated,
+            failures,
+            disabled,
         )
         return MaintenanceResult(
             success=failures == 0,
             generated=generated,
             generation_failures=failures,
+            disabled_by_audit=disabled,
         )
 
     def refresh(self) -> MaintenanceResult:
@@ -389,6 +552,7 @@ class JokesService:
         self.library.set_state(
             self.name, "recent_exclusion_count", str(self.recent_exclusion_count)
         )
+        disabled = self._audit_existing_library()
         stats = self.library.stats(self.name)
         desired_new = max(10, self.minimum_library_size - stats.enabled)
         requests_needed = max(1, math.ceil(desired_new / PROVIDER_BATCH_SIZE))
@@ -440,13 +604,14 @@ class JokesService:
         generation_failures += prompt_failures
         self.logger.info(
             "Joke refresh: fetched=%d accepted=%d rejected=%d duplicates=%d "
-            "generated=%d generation_failures=%d",
+            "generated=%d generation_failures=%d disabled_by_audit=%d",
             fetched,
             accepted,
             rejected,
             duplicates,
             generated,
             generation_failures,
+            disabled,
         )
         return MaintenanceResult(
             success=not provider_failed and generation_failures == 0,
@@ -456,6 +621,7 @@ class JokesService:
             duplicates=duplicates,
             generated=generated,
             generation_failures=generation_failures,
+            disabled_by_audit=disabled,
         )
 
     def preview(self) -> ContentItem:
