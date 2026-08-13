@@ -1,4 +1,6 @@
-#!/opt/partywire/venv/bin/python
-from partywire.story_agi import main
+#!/bin/sh
+set -eu
 
-raise SystemExit(main())
+PARTYWIRE_ROOT=/opt/partywire
+cd "$PARTYWIRE_ROOT"
+exec "$PARTYWIRE_ROOT/venv/bin/python" -m partywire.story_agi
