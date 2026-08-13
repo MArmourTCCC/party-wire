@@ -52,9 +52,24 @@ def test_weather_announcement_is_concise_and_natural() -> None:
         "Good afternoon. The current temperature is 84 degrees with partly cloudy skies. "
         "Today's high is 88 degrees and the low is 71. "
         "There is a 30 percent chance of precipitation. "
-        "Expect light rain for the rest of today. The current time is 2:37 PM."
+        "Expect light rain for the rest of today. The current time is"
     )
     assert len(announcement.split()) < 60
+
+
+def test_weather_announcement_uses_correct_article_for_eight_percent() -> None:
+    data = {
+        **SAMPLE_WEATHER,
+        "daily": {
+            **SAMPLE_WEATHER["daily"],
+            "precipitation_probability_max": [8],
+        },
+    }
+    now = datetime(2026, 8, 12, 10, 13, tzinfo=ZoneInfo("America/New_York"))
+
+    announcement = format_weather_announcement(data, now)
+
+    assert "There is an 8 percent chance of precipitation." in announcement
 
 
 def test_cache_freshness_logic(tmp_path: Path) -> None:

@@ -180,11 +180,6 @@ def _greeting(now: datetime) -> str:
     return "Hello."
 
 
-def _spoken_time(now: datetime) -> str:
-    rendered = now.strftime("%I:%M %p")
-    return rendered.lstrip("0")
-
-
 def format_weather_announcement(data: dict[str, Any], now: datetime) -> str:
     current = data.get("current", {})
     daily = data.get("daily", {})
@@ -205,10 +200,15 @@ def format_weather_announcement(data: dict[str, Any], now: datetime) -> str:
     ]
     if precipitation is not None:
         chance = max(0, min(100, int(round(float(precipitation)))))
-        parts.append(f"There is a {chance} percent chance of precipitation.")
+        uses_an = chance in {8, 11, 18} or 80 <= chance <= 89
+        article = "an" if uses_an else "a"
+        parts.append(f"There is {article} {chance} percent chance of precipitation.")
     if forecast_condition != current_condition:
         parts.append(f"Expect {forecast_condition} for the rest of today.")
-    parts.append(f"The current time is {_spoken_time(now)}.")
+    # The dialplan appends the exact time with SayUnixTime when the call is
+    # answered. Keeping only the lead-in here lets weather remain cached
+    # without making the spoken clock stale.
+    parts.append("The current time is")
     return " ".join(parts)
 
 

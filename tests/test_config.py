@@ -75,3 +75,29 @@ services: {{}}
 
     with pytest.raises(ConfigurationError, match="tts.rate must be an integer"):
         load_config(config_path)
+
+
+def test_loads_piper_configuration(tmp_path: Path) -> None:
+    config_path = tmp_path / "services.yaml"
+    config_path.write_text(
+        f"""
+system:
+  timezone: America/New_York
+  temp_dir: {tmp_path}/cache
+  audio_dir: {tmp_path}/audio
+  log_dir: {tmp_path}/logs
+tts:
+  provider: piper
+  voice: en_US-lessac-medium
+  model_dir: {tmp_path}/voices
+  length_scale: 1.1
+services: {{}}
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path)
+
+    assert config.tts.provider == "piper"
+    assert config.tts.model_dir == tmp_path / "voices"
+    assert config.tts.length_scale == 1.1

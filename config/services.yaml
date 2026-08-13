@@ -6,9 +6,10 @@ system:
   log_dir: /opt/partywire/logs
 
 tts:
-  provider: espeak-ng
-  voice: en-us
-  rate: 150
+  provider: piper
+  voice: en_US-lessac-medium
+  model_dir: /opt/partywire/voices
+  length_scale: 1.0
 
 services:
   weather:
