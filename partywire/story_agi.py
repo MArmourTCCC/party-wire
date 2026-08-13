@@ -19,7 +19,7 @@ def _read_agi_environment(stream: TextIO) -> None:
             break
 
 
-def _select_playback_paths() -> tuple[str, str]:
+def _select_playback_paths() -> tuple[str, str, str]:
     config_path = Path(
         os.environ.get("PARTYWIRE_CONFIG", "/opt/partywire/config/services.yaml")
     )
@@ -28,16 +28,16 @@ def _select_playback_paths() -> tuple[str, str]:
     system = document.get("system", {})
     settings = document.get("services", {}).get("stories", {})
     if not isinstance(system, dict) or not isinstance(settings, dict):
-        return "", ""
+        return "", "", ""
     if settings.get("enabled") is not True:
-        return "", ""
+        return "", "", ""
     recent_count = int(settings.get("recent_exclusion_count", 20))
     if not 0 <= recent_count <= 500:
-        return "", ""
+        return "", "", ""
     temp_dir = Path(str(system.get("temp_dir", "/opt/partywire/cache")))
     audio_dir = Path(str(system.get("audio_dir", "/opt/partywire/audio/generated")))
     if not temp_dir.is_absolute() or not audio_dir.is_absolute():
-        return "", ""
+        return "", "", ""
     library = ContentLibrary(temp_dir / "stories" / "library.sqlite3")
     item = library.select(
         "stories",
@@ -47,23 +47,36 @@ def _select_playback_paths() -> tuple[str, str]:
         audio_validator=valid_story_audio,
     )
     if item is None:
-        return "", ""
+        return "", "", ""
     intro, story = asterisk_story_paths(item)
     if item.intro_filename and not (audio_dir / "stories" / item.intro_filename).is_file():
         intro = ""
-    return intro, story
+    outro = ""
+    outro_text = settings.get(
+        "outro_text", "Thanks for calling Party Wire. Goodbye."
+    )
+    outro_path = audio_dir / "stories" / "outro.ulaw"
+    if (
+        isinstance(outro_text, str)
+        and outro_text.strip()
+        and outro_path.is_file()
+        and outro_path.stat().st_size > 0
+    ):
+        outro = "partywire/stories/outro"
+    return intro, story, outro
 
 
 def run_agi(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int:
     _read_agi_environment(stdin)
-    intro = story = ""
+    intro = story = outro = ""
     try:
-        intro, story = _select_playback_paths()
+        intro, story, outro = _select_playback_paths()
     except Exception as exc:
         print(f"partywire-story-agi: {exc}", file=sys.stderr)
     for variable, value in (
         ("PARTYWIRE_STORY_INTRO", intro),
         ("PARTYWIRE_STORY", story),
+        ("PARTYWIRE_STORY_OUTRO", outro),
     ):
         stdout.write(f'SET VARIABLE {variable} "{value}"\n')
         stdout.flush()

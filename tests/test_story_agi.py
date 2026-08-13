@@ -10,15 +10,23 @@ def test_story_agi_sets_separate_local_intro_and_story_variables(monkeypatch) ->
     monkeypatch.setattr(
         story_agi,
         "_select_playback_paths",
-        lambda: ("partywire/stories/intros/000007", "partywire/stories/000007"),
+        lambda: (
+            "partywire/stories/intros/000007",
+            "partywire/stories/000007",
+            "partywire/stories/outro",
+        ),
     )
-    stdin = io.StringIO("agi_request: partywire-story-agi\n\n200 result=1\n200 result=1\n")
+    stdin = io.StringIO(
+        "agi_request: partywire-story-agi\n\n"
+        "200 result=1\n200 result=1\n200 result=1\n"
+    )
     stdout = io.StringIO()
 
     assert story_agi.run_agi(stdin, stdout) == 0
     assert stdout.getvalue() == (
         'SET VARIABLE PARTYWIRE_STORY_INTRO "partywire/stories/intros/000007"\n'
         'SET VARIABLE PARTYWIRE_STORY "partywire/stories/000007"\n'
+        'SET VARIABLE PARTYWIRE_STORY_OUTRO "partywire/stories/outro"\n'
     )
 
 
@@ -47,6 +55,7 @@ services:
     (audio_dir / "intros").mkdir(parents=True)
     (audio_dir / "000001.ulaw").write_bytes(b"s" * 8_000)
     (audio_dir / "intros/000001.ulaw").write_bytes(b"intro")
+    (audio_dir / "outro.ulaw").write_bytes(b"outro")
     library.set_story_media(
         "stories", item.id, audio_filename="000001.ulaw",
         intro_filename="intros/000001.ulaw", source_filename=None, audio_hash="hash",
@@ -56,5 +65,6 @@ services:
     assert story_agi._select_playback_paths() == (
         "partywire/stories/intros/000001",
         "partywire/stories/000001",
+        "partywire/stories/outro",
     )
     assert library.get_item("stories", item.id).play_count == 1

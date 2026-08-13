@@ -288,6 +288,17 @@ class StoriesService:
         return bool(self.settings.get("keep_source_audio", False))
 
     @property
+    def outro_text(self) -> str:
+        return str(
+            self.settings.get(
+                "outro_text", "Thanks for calling Party Wire. Goodbye."
+            )
+        ).strip()
+
+    def _seconds(self, key: str, default: float) -> float:
+        return float(self.settings.get(key, default))
+
+    @property
     def maximum_storage_bytes(self) -> int:
         return int(self.settings.get("maximum_storage_mb", 4096)) * 1024 * 1024
 
@@ -298,6 +309,27 @@ class StoriesService:
     @property
     def unavailable_path(self) -> Path:
         return self.config.system.audio_dir / "stories-unavailable.ulaw"
+
+    @property
+    def outro_path(self) -> Path:
+        return self.audio_dir / "outro.ulaw"
+
+    @property
+    def outro_profile_hash(self) -> str:
+        profile = {
+            "version": 1,
+            "text": self.outro_text,
+            "outro_pause_seconds": self._seconds("outro_pause_seconds", 0.8),
+            "closing_pause_seconds": self._seconds("closing_pause_seconds", 0.6),
+            "tts": {
+                "provider": self.config.tts.provider,
+                "voice": self.config.tts.voice,
+                "rate": self.config.tts.rate,
+                "length_scale": self.config.tts.length_scale,
+            },
+        }
+        encoded = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
     def _validate_settings(self) -> None:
         if not isinstance(self.settings.get("enabled", False), bool):
@@ -334,6 +366,29 @@ class StoriesService:
                 isinstance(item, (str, int)) for item in value
             ):
                 raise ConfigurationError(f"services.stories.{key} must be a list")
+        outro = self.settings.get(
+            "outro_text", "Thanks for calling Party Wire. Goodbye."
+        )
+        if not isinstance(outro, str):
+            raise ConfigurationError("services.stories.outro_text must be text")
+        if len(outro) > 200:
+            raise ConfigurationError(
+                "services.stories.outro_text cannot exceed 200 characters"
+            )
+        for key, default in (
+            ("outro_pause_seconds", 0.8),
+            ("closing_pause_seconds", 0.6),
+        ):
+            try:
+                value = float(self.settings.get(key, default))
+            except (TypeError, ValueError) as exc:
+                raise ConfigurationError(
+                    f"services.stories.{key} must be numeric"
+                ) from exc
+            if not 0 <= value <= 10:
+                raise ConfigurationError(
+                    f"services.stories.{key} must be between 0 and 10 seconds"
+                )
 
     def _require_enabled(self) -> None:
         if not self.enabled:
@@ -506,10 +561,31 @@ class StoriesService:
 
     def ensure_runtime(self) -> None:
         self.library.initialize()
-        if self.unavailable_path.is_file() and self.unavailable_path.stat().st_size > 0:
+        if self.publisher is None:
             return
-        if self.publisher is not None:
+        if not (
+            self.unavailable_path.is_file()
+            and self.unavailable_path.stat().st_size > 0
+        ):
             self.publisher.publish(self.failure_text, self.unavailable_path)
+        if not self.outro_text:
+            return
+        profile_hash = self.outro_profile_hash
+        if (
+            self.outro_path.is_file()
+            and self.outro_path.stat().st_size > 0
+            and self.library.get_state(self.name, "outro_profile_hash")
+            == profile_hash
+        ):
+            return
+        self.publisher.publish_sequence(
+            [self.outro_text],
+            self.outro_path,
+            pauses_seconds=[],
+            leading_silence_seconds=self._seconds("outro_pause_seconds", 0.8),
+            trailing_silence_seconds=self._seconds("closing_pause_seconds", 0.6),
+        )
+        self.library.set_state(self.name, "outro_profile_hash", profile_hash)
 
     def refresh(self) -> StoryRefreshResult:
         self._require_enabled()

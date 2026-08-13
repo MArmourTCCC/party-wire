@@ -359,6 +359,16 @@ class ContentLibrary:
                 (service, key, value),
             )
 
+    def get_state(self, service: str, key: str) -> str | None:
+        if not self.path.exists():
+            return None
+        with self._connect(writable=False) as connection:
+            row = connection.execute(
+                "SELECT value FROM library_state WHERE service = ? AND key = ?",
+                (service, key),
+            ).fetchone()
+        return str(row["value"]) if row is not None else None
+
     def stats(self, service: str) -> LibraryStats:
         if not self.path.exists():
             return LibraryStats(0, 0, 0, None, None)
