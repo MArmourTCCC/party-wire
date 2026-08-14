@@ -33,8 +33,8 @@ versions.
   generation, or media transcoding. That work belongs in `refresh()`/`maintain()` paths, not in the
   AGI adapters (`partywire/*_agi.py`), which are read-only, fast, and read only the configuration
   fields they strictly need.
-- New services should follow the pattern described in the README's "Adding another service" and
-  "Adding Dial-a-Joke to an existing installation" sections.
+- New services should preserve the README's call-time design: prepare remote content and generated
+  audio ahead of time, then keep live Asterisk selection local and fast.
 - Validate configuration eagerly (raise `ConfigurationError` with a specific, actionable message)
   rather than failing later at call time.
 - Don't add abstractions, config flags, or fallbacks for cases the project doesn't need yet.
