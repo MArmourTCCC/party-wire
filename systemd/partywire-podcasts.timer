@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Party Wire Kids Podcast Line daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=partywire-podcasts.service
+
+[Install]
+WantedBy=timers.target

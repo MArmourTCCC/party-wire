@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Wow in the World</title>
+    <item>
+      <guid isPermaLink="false">wow-guid-003</guid>
+      <title>The Science of Super Smell</title>
+      <pubDate>Wed, 12 Aug 2026 10:00:00 GMT</pubDate>
+      <description><![CDATA[Science, jokes, and <b>big</b> discoveries.]]></description>
+      <link>https://example.test/episodes/super-smell</link>
+      <enclosure url="https://cdn.example.test/super-smell.mp3" length="12345" type="audio/mpeg" />
+      <itunes:duration>00:23:45</itunes:duration>
+      <itunes:explicit>false</itunes:explicit>
+      <itunes:image href="https://example.test/smell.jpg" />
+    </item>
+    <item>
+      <guid isPermaLink="false">wow-guid-trailer</guid>
+      <title>Trailer: A New Season</title>
+      <pubDate>Tue, 11 Aug 2026 10:00:00 GMT</pubDate>
+      <enclosure url="https://cdn.example.test/trailer.mp3" type="audio/mpeg" />
+    </item>
+    <item>
+      <title>GUID-less but valid</title>
+      <pubDate>Mon, 10 Aug 2026 10:00:00 GMT</pubDate>
+      <enclosure url="https://cdn.example.test/fallback.m4a" type="audio/mp4" />
+    </item>
+    <item>
+      <guid>missing-media</guid>
+      <title>Malformed missing enclosure</title>
+    </item>
+    <item>
+      <guid>not-audio</guid>
+      <title>Malformed video enclosure</title>
+      <enclosure url="https://cdn.example.test/video.mp4" type="video/mp4" />
+    </item>
+  </channel>
+</rss>

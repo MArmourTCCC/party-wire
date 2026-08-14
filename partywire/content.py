@@ -28,6 +28,15 @@ class ContentItem:
     updated_at: float
     last_played_at: float | None
     play_count: int
+    author: str | None = None
+    narrator: str | None = None
+    collection: str | None = None
+    duration_seconds: int | None = None
+    language: str | None = None
+    source_page_url: str | None = None
+    audio_source_url: str | None = None
+    source_filename: str | None = None
+    intro_filename: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +45,7 @@ class LibraryStats:
     enabled: int
     audio_ready: int
     last_refresh_at: float | None
+    last_played_at: float | None = None
 
 
 class ContentLibrary:
@@ -78,6 +88,15 @@ class ContentLibrary:
                     updated_at REAL NOT NULL,
                     last_played_at REAL,
                     play_count INTEGER NOT NULL DEFAULT 0,
+                    author TEXT,
+                    narrator TEXT,
+                    collection_name TEXT,
+                    duration_seconds INTEGER,
+                    language TEXT,
+                    source_page_url TEXT,
+                    audio_source_url TEXT,
+                    source_filename TEXT,
+                    intro_filename TEXT,
                     UNIQUE (service, content_hash)
                 );
                 CREATE INDEX IF NOT EXISTS content_items_select_idx
@@ -102,14 +121,30 @@ class ContentLibrary:
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(content_items)")
             }
-            if "audio_hash" not in columns:
-                connection.execute(
-                    "ALTER TABLE content_items ADD COLUMN audio_hash TEXT"
-                )
+            migrations = {
+                "audio_hash": "TEXT",
+                "author": "TEXT",
+                "narrator": "TEXT",
+                "collection_name": "TEXT",
+                "duration_seconds": "INTEGER",
+                "language": "TEXT",
+                "source_page_url": "TEXT",
+                "audio_source_url": "TEXT",
+                "source_filename": "TEXT",
+                "intro_filename": "TEXT",
+            }
+            for name, sql_type in migrations.items():
+                if name not in columns:
+                    connection.execute(
+                        f"ALTER TABLE content_items ADD COLUMN {name} {sql_type}"
+                    )
 
     @staticmethod
     def _item(row: sqlite3.Row) -> ContentItem:
-        audio_hash_value = row["audio_hash"] if "audio_hash" in row.keys() else None
+        def optional(name: str) -> object | None:
+            return row[name] if name in row.keys() else None
+
+        audio_hash_value = optional("audio_hash")
         return ContentItem(
             id=int(row["id"]),
             service=str(row["service"]),
@@ -133,6 +168,43 @@ class ContentLibrary:
                 float(row["last_played_at"]) if row["last_played_at"] is not None else None
             ),
             play_count=int(row["play_count"]),
+            author=str(optional("author")) if optional("author") is not None else None,
+            narrator=(
+                str(optional("narrator")) if optional("narrator") is not None else None
+            ),
+            collection=(
+                str(optional("collection_name"))
+                if optional("collection_name") is not None
+                else None
+            ),
+            duration_seconds=(
+                int(optional("duration_seconds"))
+                if optional("duration_seconds") is not None
+                else None
+            ),
+            language=(
+                str(optional("language")) if optional("language") is not None else None
+            ),
+            source_page_url=(
+                str(optional("source_page_url"))
+                if optional("source_page_url") is not None
+                else None
+            ),
+            audio_source_url=(
+                str(optional("audio_source_url"))
+                if optional("audio_source_url") is not None
+                else None
+            ),
+            source_filename=(
+                str(optional("source_filename"))
+                if optional("source_filename") is not None
+                else None
+            ),
+            intro_filename=(
+                str(optional("intro_filename"))
+                if optional("intro_filename") is not None
+                else None
+            ),
         )
 
     def add(
@@ -146,6 +218,13 @@ class ContentLibrary:
         full_text: str,
         category: str | None,
         content_hash: str,
+        author: str | None = None,
+        narrator: str | None = None,
+        collection: str | None = None,
+        duration_seconds: int | None = None,
+        language: str | None = None,
+        source_page_url: str | None = None,
+        audio_source_url: str | None = None,
     ) -> tuple[ContentItem, bool]:
         """Insert one item, returning the existing item when its hash is a duplicate."""
         now = self.clock()
@@ -154,8 +233,10 @@ class ContentLibrary:
                 """
                 INSERT OR IGNORE INTO content_items
                     (service, source, source_id, setup, punchline, full_text, category,
-                     content_hash, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     content_hash, created_at, updated_at, author, narrator,
+                     collection_name, duration_seconds, language, source_page_url,
+                     audio_source_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     service,
@@ -168,6 +249,13 @@ class ContentLibrary:
                     content_hash,
                     now,
                     now,
+                    author,
+                    narrator,
+                    collection,
+                    duration_seconds,
+                    language,
+                    source_page_url,
+                    audio_source_url,
                 ),
             )
             inserted = cursor.rowcount == 1
@@ -214,6 +302,43 @@ class ContentLibrary:
                 (filename, audio_hash, self.clock(), service, item_id),
             )
 
+    def set_story_media(
+        self,
+        service: str,
+        item_id: int,
+        *,
+        audio_filename: str,
+        intro_filename: str | None,
+        source_filename: str | None,
+        audio_hash: str | None,
+    ) -> None:
+        """Publish all long-form media references in one database transaction."""
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE content_items SET audio_filename = ?, intro_filename = ?, "
+                "source_filename = ?, audio_hash = ?, updated_at = ? "
+                "WHERE service = ? AND id = ?",
+                (
+                    audio_filename,
+                    intro_filename,
+                    source_filename,
+                    audio_hash,
+                    self.clock(),
+                    service,
+                    item_id,
+                ),
+            )
+
+    def get_item(self, service: str, item_id: int) -> ContentItem | None:
+        if not self.path.exists():
+            return None
+        with self._connect(writable=False) as connection:
+            row = connection.execute(
+                "SELECT * FROM content_items WHERE service = ? AND id = ?",
+                (service, item_id),
+            ).fetchone()
+        return self._item(row) if row is not None else None
+
     def disable_items(self, service: str, item_ids: list[int]) -> int:
         if not item_ids:
             return 0
@@ -234,9 +359,19 @@ class ContentLibrary:
                 (service, key, value),
             )
 
+    def get_state(self, service: str, key: str) -> str | None:
+        if not self.path.exists():
+            return None
+        with self._connect(writable=False) as connection:
+            row = connection.execute(
+                "SELECT value FROM library_state WHERE service = ? AND key = ?",
+                (service, key),
+            ).fetchone()
+        return str(row["value"]) if row is not None else None
+
     def stats(self, service: str) -> LibraryStats:
         if not self.path.exists():
-            return LibraryStats(0, 0, 0, None)
+            return LibraryStats(0, 0, 0, None, None)
         try:
             with self._connect(writable=False) as connection:
                 row = connection.execute(
@@ -254,13 +389,23 @@ class ContentLibrary:
                     "SELECT value FROM library_state WHERE service = ? AND key = 'last_refresh_at'",
                     (service,),
                 ).fetchone()
+                played = connection.execute(
+                    "SELECT MAX(last_played_at) AS last_played_at "
+                    "FROM content_items WHERE service = ?",
+                    (service,),
+                ).fetchone()
         except sqlite3.DatabaseError:
-            return LibraryStats(0, 0, 0, None)
+            return LibraryStats(0, 0, 0, None, None)
         return LibraryStats(
             total=int(row["total"] or 0),
             enabled=int(row["enabled"] or 0),
             audio_ready=int(row["audio_ready"] or 0),
             last_refresh_at=float(state["value"]) if state else None,
+            last_played_at=(
+                float(played["last_played_at"])
+                if played and played["last_played_at"] is not None
+                else None
+            ),
         )
 
     def select(
@@ -271,6 +416,7 @@ class ContentLibrary:
         audio_root: Path | None = None,
         record_play: bool = True,
         chooser: Callable[[list[ContentItem]], ContentItem] = random.choice,
+        audio_validator: Callable[[ContentItem, Path], bool] | None = None,
     ) -> ContentItem | None:
         """Choose fairly and optionally record the play in one write transaction."""
         if not self.path.exists():
@@ -284,13 +430,21 @@ class ContentLibrary:
             ).fetchall()
             items = [self._item(row) for row in rows]
             if audio_root is not None:
-                items = [
-                    item
-                    for item in items
-                    if item.audio_filename
-                    and (audio_root / item.audio_filename).is_file()
-                    and (audio_root / item.audio_filename).stat().st_size > 0
-                ]
+                if audio_validator is not None:
+                    items = [
+                        item
+                        for item in items
+                        if item.audio_filename
+                        and audio_validator(item, audio_root / item.audio_filename)
+                    ]
+                else:
+                    items = [
+                        item
+                        for item in items
+                        if item.audio_filename
+                        and (audio_root / item.audio_filename).is_file()
+                        and (audio_root / item.audio_filename).stat().st_size > 0
+                    ]
             if not items:
                 return None
 

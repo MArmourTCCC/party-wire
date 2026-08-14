@@ -16,6 +16,7 @@ def app_config(tmp_path: Path) -> PartyWireConfig:
             audio_dir=tmp_path / "audio" / "generated",
             static_audio_dir=tmp_path / "audio" / "static",
             log_dir=tmp_path / "logs",
+            media_dir=tmp_path / "media",
         ),
         tts=TTSConfig(provider="espeak-ng", voice="en-us", rate=150),
         services={
@@ -38,6 +39,26 @@ def app_config(tmp_path: Path) -> PartyWireConfig:
                 "outro_text": "Thanks for calling Party Wire.",
                 "outro_pause_seconds": 0.8,
                 "closing_pause_seconds": 0.6,
+            },
+            "podcasts": {
+                "enabled": True,
+                "recent_exclusion_count": 2,
+                "multi_show_mode": "menu",
+                "default_show": "wow-in-the-world",
+                "shows": {
+                    "wow-in-the-world": {
+                        "enabled": True,
+                        "name": "Wow in the World",
+                        "menu_digit": 1,
+                        "direct_extension": 614,
+                        "feed_url": "https://rss.art19.com/wow-in-the-world",
+                        "cache_episode_count": 3,
+                        "keep_source_audio": False,
+                        "max_media_bytes": 250000000,
+                        "include_title_patterns": [".*"],
+                        "exclude_title_patterns": ["^Trailer"],
+                    }
+                },
             },
         },
         source_path=tmp_path / "config" / "services.yaml",

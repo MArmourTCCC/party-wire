@@ -16,7 +16,8 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all acl
+apt-get install -y \
+    python3 python3-venv ca-certificates espeak-ng sox libsox-fmt-all ffmpeg acl
 
 if ! getent group partywire >/dev/null 2>&1; then
     addgroup --system partywire
@@ -46,19 +47,31 @@ install -d -o partywire -g partywire -m 0755 \
     "$PROJECT_DIR/audio" \
     "$PROJECT_DIR/audio/generated" \
     "$PROJECT_DIR/audio/static" \
+    "$PROJECT_DIR/media" \
+    "$PROJECT_DIR/media/podcasts" \
     "$PROJECT_DIR/logs" \
     "$PROJECT_DIR/voices"
 install -d -o partywire -g partywire -m 0770 "$PROJECT_DIR/cache/jokes"
+install -d -o partywire -g partywire -m 0770 "$PROJECT_DIR/cache/podcasts"
 install -d -o partywire -g partywire -m 0755 "$PROJECT_DIR/audio/generated/jokes"
+install -d -o partywire -g partywire -m 0770 "$PROJECT_DIR/cache/stories"
+install -d -o partywire -g partywire -m 0755 \
+    "$PROJECT_DIR/media/stories/source" \
+    "$PROJECT_DIR/audio/generated/stories" \
+    "$PROJECT_DIR/audio/generated/stories/intros" \
+    "$PROJECT_DIR/audio/generated/podcasts"
 chown -R partywire:partywire \
-    "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/logs" "$PROJECT_DIR/voices"
+    "$PROJECT_DIR/cache" "$PROJECT_DIR/audio" "$PROJECT_DIR/media" \
+    "$PROJECT_DIR/logs" "$PROJECT_DIR/voices"
 chmod 0755 \
     "$PROJECT_DIR/bin/partywire" \
     "$PROJECT_DIR/bin/partywire-joke-agi" \
+    "$PROJECT_DIR/bin/partywire-story-agi" \
+    "$PROJECT_DIR/bin/partywire-podcast-agi" \
     "$PROJECT_DIR/scripts/install.sh"
 
-# The live AGI needs write access only to the joke library so it can record
-# selections. An ACL avoids world-writable state and does not require an
+# The live AGIs need write access only to their selector libraries so they can
+# record selections. ACLs avoid world-writable state and do not require an
 # Asterisk restart to pick up supplementary group membership.
 ASTERISK_RUNTIME_USER=${ASTERISK_USER:-}
 if [ -z "$ASTERISK_RUNTIME_USER" ]; then
@@ -76,10 +89,14 @@ if [ -n "$ASTERISK_RUNTIME_USER" ] && [ "$ASTERISK_RUNTIME_USER" != "root" ]; th
     setfacl -m "u:$ASTERISK_RUNTIME_USER:r" "$PROJECT_DIR/config/services.yaml"
     setfacl -m "u:$ASTERISK_RUNTIME_USER:rwx" \
         -m "d:u:$ASTERISK_RUNTIME_USER:rwx" "$PROJECT_DIR/cache/jokes"
-    echo "Granted $ASTERISK_RUNTIME_USER access to the Dial-a-Joke selector state."
+    setfacl -m "u:$ASTERISK_RUNTIME_USER:rwx" \
+        -m "d:u:$ASTERISK_RUNTIME_USER:rwx" "$PROJECT_DIR/cache/stories"
+    setfacl -m "u:$ASTERISK_RUNTIME_USER:rwx" \
+        -m "d:u:$ASTERISK_RUNTIME_USER:rwx" "$PROJECT_DIR/cache/podcasts"
+    echo "Granted $ASTERISK_RUNTIME_USER access to the local selector state."
 elif [ -z "$ASTERISK_RUNTIME_USER" ]; then
     echo "Could not detect the Asterisk runtime account." >&2
-    echo "Rerun with ASTERISK_USER=account before enabling extension 611." >&2
+    echo "Rerun with ASTERISK_USER=account before enabling extensions 611, 612, or 613." >&2
 fi
 
 TTS_PROVIDER=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
@@ -132,6 +149,14 @@ install -m 0644 "$PROJECT_DIR/systemd/partywire-jokes.service" \
     /etc/systemd/system/partywire-jokes.service
 install -m 0644 "$PROJECT_DIR/systemd/partywire-jokes.timer" \
     /etc/systemd/system/partywire-jokes.timer
+install -m 0644 "$PROJECT_DIR/systemd/partywire-stories.service" \
+    /etc/systemd/system/partywire-stories.service
+install -m 0644 "$PROJECT_DIR/systemd/partywire-stories.timer" \
+    /etc/systemd/system/partywire-stories.timer
+install -m 0644 "$PROJECT_DIR/systemd/partywire-podcasts.service" \
+    /etc/systemd/system/partywire-podcasts.service
+install -m 0644 "$PROJECT_DIR/systemd/partywire-podcasts.timer" \
+    /etc/systemd/system/partywire-podcasts.timer
 ln -sfn "$PROJECT_DIR/bin/partywire" /usr/local/bin/partywire
 
 ASTERISK_SOUND_DIR=${ASTERISK_SOUND_DIR:-/var/lib/asterisk/sounds}
@@ -175,8 +200,40 @@ else
     echo "Dial-a-Joke is not enabled in services.yaml; its timer was not enabled."
 fi
 
+STORIES_ENABLED=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+    'from partywire.config import load_config; print("yes" if load_config().services.get("stories", {}).get("enabled", False) else "no")')
+if [ "$STORIES_ENABLED" = "yes" ]; then
+    # Initialize local state and fallback audio only. Story downloads remain an
+    # explicit operator action so installation cannot unexpectedly fill storage.
+    if ! runuser -u partywire -- "$PROJECT_DIR/bin/partywire" stories init; then
+        echo "Could not initialize Dial-a-Story; check its configuration." >&2
+    fi
+    systemctl enable --now partywire-stories.timer
+else
+    systemctl disable --now partywire-stories.timer >/dev/null 2>&1 || true
+    echo "Dial-a-Story is not enabled in services.yaml; its timer was not enabled."
+fi
+
+PODCASTS_ENABLED=$(cd "$PROJECT_DIR" && "$PROJECT_DIR/venv/bin/python" -c \
+    'from partywire.config import load_config; print("yes" if load_config().services.get("podcasts", {}).get("enabled", False) else "no")')
+if [ "$PODCASTS_ENABLED" = "yes" ]; then
+    # Initialize only local state plus short fallback/menu prompts. The first
+    # RSS fetch and episode downloads remain an explicit operator action.
+    if ! runuser -u partywire -- "$PROJECT_DIR/bin/partywire" podcasts prepare; then
+        echo "Could not initialize Kids Podcast Line; run it manually after checking TTS." >&2
+    fi
+    systemctl enable --now partywire-podcasts.timer
+else
+    systemctl disable --now partywire-podcasts.timer >/dev/null 2>&1 || true
+    echo "Kids Podcast Line is not enabled in services.yaml; its timer was not enabled."
+fi
+
 echo "Party Wire installation complete."
 echo "Edit $PROJECT_DIR/config/services.yaml, then test with:"
 echo "  sudo -u partywire $PROJECT_DIR/bin/partywire weather --text-only"
 echo "Populate Dial-a-Joke explicitly with:"
 echo "  sudo -u partywire $PROJECT_DIR/bin/partywire jokes --refresh"
+echo "Populate Dial-a-Story explicitly with:"
+echo "  sudo -u partywire $PROJECT_DIR/bin/partywire stories refresh"
+echo "Populate Kids Podcast Line explicitly with a small first refresh:"
+echo "  sudo -u partywire $PROJECT_DIR/bin/partywire podcasts refresh wow-in-the-world --limit 2"

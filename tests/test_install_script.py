@@ -39,3 +39,34 @@ def test_installer_adds_narrow_joke_agi_permissions_and_timer() -> None:
     assert "partywire-joke-agi" in installer
     assert "partywire-jokes.timer" in installer
     assert '"$PROJECT_DIR/bin/partywire" jokes --refresh' not in installer
+
+
+def test_installer_adds_story_directories_agi_timer_without_importing() -> None:
+    installer = Path("scripts/install.sh").read_text(encoding="utf-8")
+
+    assert '"$PROJECT_DIR/cache/stories"' in installer
+    assert '"$PROJECT_DIR/media/stories/source"' in installer
+    assert "partywire-story-agi" in installer
+    assert "partywire-stories.timer" in installer
+    assert '"$PROJECT_DIR/bin/partywire" stories refresh' not in installer
+
+
+def test_story_agi_launcher_runs_from_project_root() -> None:
+    launcher = Path("bin/partywire-story-agi").read_text(encoding="utf-8")
+
+    assert "PARTYWIRE_ROOT=/opt/partywire" in launcher
+    assert 'cd "$PARTYWIRE_ROOT"' in launcher
+    assert 'exec "$PARTYWIRE_ROOT/venv/bin/python" -m partywire.story_agi' in launcher
+
+
+def test_installer_provisions_podcast_runtime_without_downloading_episodes() -> None:
+    installer = Path("scripts/install.sh").read_text(encoding="utf-8")
+
+    assert "ffmpeg" in installer
+    assert '"$PROJECT_DIR/cache/podcasts"' in installer
+    assert '"$PROJECT_DIR/media/podcasts"' in installer
+    assert "partywire-podcast-agi" in installer
+    assert "partywire-podcasts.service" in installer
+    assert "partywire-podcasts.timer" in installer
+    assert '"$PROJECT_DIR/bin/partywire" podcasts prepare' in installer
+    assert '"$PROJECT_DIR/bin/partywire" podcasts refresh' not in installer

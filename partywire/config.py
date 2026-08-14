@@ -26,6 +26,7 @@ class SystemConfig:
     audio_dir: Path
     static_audio_dir: Path
     log_dir: Path
+    media_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,10 @@ def load_config(path: Path | str | None = None) -> PartyWireConfig:
                 "system.static_audio_dir",
             ),
             log_dir=_absolute_path(system["log_dir"], "system.log_dir"),
+            media_dir=_absolute_path(
+                system.get("media_dir", source.parent.parent / "media"),
+                "system.media_dir",
+            ),
         ),
         tts=TTSConfig(
             provider=provider,
