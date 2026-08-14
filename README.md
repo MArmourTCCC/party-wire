@@ -1,5 +1,7 @@
 # Party Wire
 
+[![Tests](https://github.com/MArmourTCCC/party-wire/actions/workflows/tests.yml/badge.svg)](https://github.com/MArmourTCCC/party-wire/actions/workflows/tests.yml)
+
 Party Wire is a small framework for building telephone information and entertainment services
 behind Asterisk. Services turn local or external data into concise, telephone-ready announcements
 that can be reached from SIP phones, analog adapters, PBXs, or any other endpoint Asterisk supports.
@@ -941,6 +943,16 @@ A library-style service can instead reuse `ContentLibrary` for per-item metadata
 deduplication, fair selection, and playback history. It supplies its own provider adapter, local
 safety/validation policy, spoken formatter, and maintenance command. The tiny AGI pattern can then
 return an already-generated playback path without moving network or TTS work into the call path.
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the
+test suite, coding conventions, and what a good pull request looks like. Report security issues
+privately per [SECURITY.md](SECURITY.md) rather than as a public issue.
+
+## License
+
+Party Wire is released under the [MIT License](LICENSE).
 
 ## Troubleshooting
 

@@ -6,6 +6,9 @@ build-backend = "setuptools.build_meta"
 name = "partywire"
 version = "0.3.0"
 description = "Telephone information and entertainment services for Asterisk"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "PyYAML>=6.0,<7.0",
