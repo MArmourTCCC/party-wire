@@ -260,6 +260,11 @@ def podcast_settings(
         raise ConfigurationError(
             "services.podcasts.recent_exclusion_count must be between 0 and 100"
         )
+    multi_show_mode = settings.get("multi_show_mode", "menu")
+    if multi_show_mode not in {"menu", "random"}:
+        raise ConfigurationError(
+            "services.podcasts.multi_show_mode must be 'menu' or 'random'"
+        )
     raw_shows = settings.get("shows")
     if not isinstance(raw_shows, dict) or not raw_shows:
         raise ConfigurationError("services.podcasts.shows must be a non-empty mapping")
@@ -337,23 +342,28 @@ def podcast_settings(
     if default_show not in shows:
         raise ConfigurationError("services.podcasts.default_show must name a configured show")
     enabled_shows = [show for show in shows.values() if show.enabled]
-    if len(enabled_shows) > 1:
+    if len(enabled_shows) > 1 and multi_show_mode == "menu":
         if any(show.menu_digit is None for show in enabled_shows):
             raise ConfigurationError(
                 "Every enabled podcast show needs menu_digit when more than one show is enabled"
             )
         if any(show.direct_extension is None for show in enabled_shows):
             raise ConfigurationError(
-                "Every enabled podcast show needs direct_extension when more than one show is enabled"
+                "Every enabled podcast show needs direct_extension when more than one "
+                "show is enabled"
             )
-        menu_digits = [show.menu_digit for show in enabled_shows]
-        if len(menu_digits) != len(set(menu_digits)):
-            raise ConfigurationError("Enabled podcast shows must use unique menu_digit values")
-        direct_extensions = [show.direct_extension for show in enabled_shows]
-        if len(direct_extensions) != len(set(direct_extensions)):
-            raise ConfigurationError(
-                "Enabled podcast shows must use unique direct_extension values"
-            )
+    menu_digits = [show.menu_digit for show in enabled_shows if show.menu_digit is not None]
+    if len(menu_digits) != len(set(menu_digits)):
+        raise ConfigurationError("Enabled podcast shows must use unique menu_digit values")
+    direct_extensions = [
+        show.direct_extension
+        for show in enabled_shows
+        if show.direct_extension is not None
+    ]
+    if len(direct_extensions) != len(set(direct_extensions)):
+        raise ConfigurationError(
+            "Enabled podcast shows must use unique direct_extension values"
+        )
     return settings, shows
 
 
@@ -948,6 +958,10 @@ class PodcastsService:
         return int(self.settings.get("recent_exclusion_count", 5))
 
     @property
+    def multi_show_mode(self) -> str:
+        return str(self.settings.get("multi_show_mode", "menu"))
+
+    @property
     def default_show(self) -> str:
         return str(self.settings["default_show"])
 
@@ -985,7 +999,7 @@ class PodcastsService:
 
     def ensure_menu_audio(self) -> Path | None:
         enabled_shows = self.enabled_shows
-        if len(enabled_shows) <= 1:
+        if len(enabled_shows) <= 1 or self.multi_show_mode != "menu":
             return None
         text = menu_text(enabled_shows)
         digest = _intro_hash(self.config, text)

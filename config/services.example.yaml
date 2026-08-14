@@ -65,6 +65,8 @@ services:
   podcasts:
     enabled: true
     recent_exclusion_count: 5
+    # menu: callers choose a show; random: 613 chooses any playable enabled show.
+    multi_show_mode: menu
     default_show: wow-in-the-world
     shows:
       wow-in-the-world:

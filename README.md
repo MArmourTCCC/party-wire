@@ -268,6 +268,8 @@ services:
   podcasts:
     enabled: true
     recent_exclusion_count: 5
+    # Use random to make 613 immediately choose any playable enabled show.
+    multi_show_mode: menu
     default_show: wow-in-the-world
     shows:
       wow-in-the-world:
@@ -338,10 +340,12 @@ expressions applied to RSS titles; the example accepts the show's normal formats
 titles beginning with “Trailer.” Review a feed before approving another show rather than adding
 brittle show-specific logic to the core parser.
 
-`menu_digit` assigns the one-digit choice announced on extension 613. `direct_extension` assigns a
-rotary-safe route from 614 through 619. With one enabled show, 613 skips the menu and starts that
-show immediately. With multiple enabled shows, every show must have a unique menu digit and direct
-extension; Party Wire generates a local prompt such as “For Wow in the World, dial 1.”
+`multi_show_mode` controls extension 613 when more than one show is enabled. `menu` generates a local
+prompt such as “For Wow in the World, dial 1”; every enabled show then needs a unique `menu_digit`
+and `direct_extension`. `random` skips caller input and randomly chooses among enabled shows that
+currently have playable cached episodes. Menu digits and direct extensions are optional in random
+mode, which makes 613 a single rotary-friendly entry point for the entire approved collection.
+With only one enabled show, 613 starts it immediately in either mode.
 
 `keep_source_audio: false` is the storage-friendly default. After a successful transcode, Party Wire
 deletes the compressed download and retains only telephone-ready mu-law audio. Mu-law uses roughly
@@ -529,9 +533,10 @@ episode is replayed rather than failing. Version one always starts at the beginn
 is intentionally not implemented.
 
 To approve another normal RSS podcast later, add a new entry beneath `shows` with a lowercase slug,
-display name, unique `menu_digit`, unique `direct_extension`, HTTPS feed URL, cache size, and title
-filters. The parser, downloader, database, transcoder, CLI, menu, and selector are show-generic. Do
-not expose a caller-entered feed or enclosure URL.
+display name, HTTPS feed URL, cache size, and title filters. Menu mode also requires a unique
+`menu_digit` and `direct_extension`; random mode does not. The parser, downloader, database,
+transcoder, CLI, menu, and selector are show-generic. Do not expose a caller-entered feed or
+enclosure URL.
 
 ## Asterisk integration
 
@@ -647,12 +652,23 @@ episode, and title variables. It never instantiates a feed or download client, c
 publisher, starts FFmpeg/SoX, or invokes TTS. Asterisk's normal `Playback()` stops as soon as the
 channel hangs up; Party Wire does not spawn a detached decoder.
 
+In `multi_show_mode: random`, the AGI checks the local cache for each enabled show, chooses uniformly
+among the shows with at least one playable episode, and then applies the normal recent-aware,
+low-play-count episode selection within that show. A show with an empty or damaged cache is skipped
+instead of making the whole line unavailable.
+
 Touch-tone selection on 613 uses Asterisk's `Read()` application. A rotary phone can also use the
 one-digit menu only when its FXS interface or pulse-to-tone adapter reports post-answer pulses to
 Asterisk as digits. That capability varies by hardware and configuration; Party Wire cannot recover
-loop-disconnect pulses that never reach Asterisk. The per-show 614–619 routes are therefore the
-guaranteed rotary path: hang up and dial the show's full direct extension, exactly as the phone
-already dialed 613. Test both paths on the actual phone and adapter before relying on the menu.
+loop-disconnect pulses that never reach Asterisk. Use `multi_show_mode: random` when one input-free
+extension is preferable. In menu mode, the per-show 614–619 routes provide the rotary fallback:
+hang up and dial the show's full direct extension, exactly as the phone already dialed 613. Test
+both paths on the actual phone and adapter before relying on the menu.
+
+The AGI reads `multi_show_mode` from local configuration on every call, so switching to `random`
+takes effect on the next call without a dialplan reload. When switching back to `menu` or changing
+menu labels, run `sudo -u partywire /opt/partywire/bin/partywire podcasts prepare` once to regenerate
+the local spoken prompt.
 
 ## Adding Dial-a-Joke to an existing installation
 

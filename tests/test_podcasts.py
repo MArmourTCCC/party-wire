@@ -177,10 +177,13 @@ def test_multi_show_configuration_is_parsed_without_code_changes(app_config) -> 
     )
 
 
-@pytest.mark.parametrize("field,value,match", [
-    ("menu_digit", 1, "unique menu_digit"),
-    ("direct_extension", 614, "unique direct_extension"),
-])
+@pytest.mark.parametrize(
+    "field,value,match",
+    [
+        ("menu_digit", 1, "unique menu_digit"),
+        ("direct_extension", 614, "unique direct_extension"),
+    ],
+)
 def test_multi_show_configuration_rejects_duplicate_routes(
     app_config, field: str, value: int, match: str
 ) -> None:
@@ -195,6 +198,32 @@ def test_multi_show_configuration_rejects_duplicate_routes(
     app_config.services["podcasts"]["shows"]["brains-on"][field] = value
 
     with pytest.raises(ConfigurationError, match=match):
+        podcast_settings(app_config)
+
+
+def test_random_multi_show_mode_does_not_require_dial_routes(app_config) -> None:
+    app_config.services["podcasts"]["multi_show_mode"] = "random"
+    app_config.services["podcasts"]["shows"]["brains-on"] = {
+        "enabled": True,
+        "name": "Brains On!",
+        "feed_url": "https://example.test/brains-on.xml",
+        "cache_episode_count": 4,
+    }
+    app_config.services["podcasts"]["shows"]["wow-in-the-world"].pop("menu_digit")
+    app_config.services["podcasts"]["shows"]["wow-in-the-world"].pop(
+        "direct_extension"
+    )
+
+    settings, shows = podcast_settings(app_config)
+
+    assert settings["multi_show_mode"] == "random"
+    assert set(shows) == {"wow-in-the-world", "brains-on"}
+
+
+def test_configuration_rejects_unknown_multi_show_mode(app_config) -> None:
+    app_config.services["podcasts"]["multi_show_mode"] = "shuffle"
+
+    with pytest.raises(ConfigurationError, match="multi_show_mode"):
         podcast_settings(app_config)
 
 
@@ -431,6 +460,21 @@ def test_multi_show_menu_audio_is_prepared_and_reused(app_config, tmp_path: Path
     assert len(publisher.calls) == 1
 
 
+def test_random_multi_show_mode_does_not_generate_a_menu(app_config, tmp_path: Path) -> None:
+    app_config.services["podcasts"]["multi_show_mode"] = "random"
+    app_config.services["podcasts"]["shows"]["brains-on"] = {
+        "enabled": True,
+        "name": "Brains On!",
+        "feed_url": "https://example.test/brains-on.xml",
+        "cache_episode_count": 4,
+    }
+    publisher = Publisher()
+    podcasts = service(app_config, tmp_path, publisher=publisher)
+
+    assert podcasts.ensure_menu_audio() is None
+    assert publisher.calls == []
+
+
 def test_initial_refresh_populates_only_eligible_recent_episodes(app_config, tmp_path: Path) -> None:
     downloader = Downloader()
     podcasts = service(app_config, tmp_path, downloader=downloader)
@@ -582,6 +626,7 @@ def test_status_reporting_includes_cached_audio(app_config, tmp_path: Path, caps
     assert print_podcast_status(app_config) is True
     output = capsys.readouterr().out
     assert "Kids Podcast Line:" in output
+    assert "multi-show mode: menu" in output
     assert "Wow in the World:" in output
     assert "1 cached episode" in output
     assert "audio: OK" in output

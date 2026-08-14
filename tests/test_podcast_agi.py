@@ -9,14 +9,23 @@ from partywire.services.podcasts import PodcastCandidate, PodcastLibrary
 
 
 def write_config(
-    path: Path, root: Path, *, enabled: bool = True, multiple: bool = False
+    path: Path,
+    root: Path,
+    *,
+    enabled: bool = True,
+    multiple: bool = False,
+    multi_show_mode: str = "menu",
 ) -> None:
-    second_show = """
+    second_show = (
+        """
       brains-on:
         enabled: true
         menu_digit: 2
         direct_extension: 615
-""" if multiple else ""
+"""
+        if multiple
+        else ""
+    )
     path.write_text(
         f"""
 system:
@@ -26,6 +35,7 @@ services:
   podcasts:
     enabled: {str(enabled).lower()}
     recent_exclusion_count: 5
+    multi_show_mode: {multi_show_mode}
     default_show: wow-in-the-world
     shows:
       wow-in-the-world:
@@ -38,11 +48,13 @@ services:
     )
 
 
-def add_ready_episode(root: Path) -> PodcastCandidate:
-    key = "agi-guid"
+def add_ready_episode(
+    root: Path, show_id: str = "wow-in-the-world"
+) -> PodcastCandidate:
+    key = f"agi-guid-{show_id}"
     episode = PodcastCandidate(
-        id=hashlib.sha256(f"wow-in-the-world\0{key}".encode()).hexdigest()[:20],
-        show_id="wow-in-the-world",
+        id=hashlib.sha256(f"{show_id}\0{key}".encode()).hexdigest()[:20],
+        show_id=show_id,
         source_guid=key,
         source_key=key,
         title='Science, "Wow" and Wonder',
@@ -58,7 +70,7 @@ def add_ready_episode(root: Path) -> PodcastCandidate:
     library = PodcastLibrary(root / "cache" / "podcasts" / "library.sqlite3")
     library.initialize()
     library.upsert(episode)
-    audio_root = root / "audio" / "generated" / "podcasts" / "wow-in-the-world"
+    audio_root = root / "audio" / "generated" / "podcasts" / show_id
     (audio_root / "intros").mkdir(parents=True)
     (audio_root / f"{episode.id}.ulaw").write_bytes(b"audio")
     (audio_root / "intros" / f"{episode.id}.ulaw").write_bytes(b"intro")
@@ -141,6 +153,53 @@ def test_podcast_agi_returns_menu_then_maps_touch_tone_and_direct_routes(
     invalid_output = StringIO()
     run_agi(["digit:9"], StringIO("\n\n\n\n\n"), invalid_output)
     assert 'PARTYWIRE_PODCAST_EPISODE ""' in invalid_output.getvalue()
+
+
+def test_podcast_agi_random_mode_chooses_among_playable_enabled_shows(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = tmp_path / "services.yaml"
+    write_config(config, tmp_path, multiple=True, multi_show_mode="random")
+    wow_episode = add_ready_episode(tmp_path)
+    brains_episode = add_ready_episode(tmp_path, "brains-on")
+    monkeypatch.setenv("PARTYWIRE_CONFIG", str(config))
+    monkeypatch.setattr(
+        "partywire.podcast_agi.random.choice", lambda show_ids: show_ids[-1]
+    )
+    stdout = StringIO()
+
+    run_agi([], StringIO("\n\n\n\n\n"), stdout)
+
+    output = stdout.getvalue()
+    assert 'PARTYWIRE_PODCAST_MENU ""' in output
+    assert (
+        f'PARTYWIRE_PODCAST_EPISODE "partywire/podcasts/brains-on/{brains_episode.id}"'
+        in output
+    )
+    assert f"wow-in-the-world/{wow_episode.id}" not in output
+
+
+def test_podcast_agi_random_mode_skips_enabled_shows_without_cached_audio(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = tmp_path / "services.yaml"
+    write_config(config, tmp_path, multiple=True, multi_show_mode="random")
+    wow_episode = add_ready_episode(tmp_path)
+    monkeypatch.setenv("PARTYWIRE_CONFIG", str(config))
+
+    def choose(show_ids: list[str]) -> str:
+        assert show_ids == ["wow-in-the-world"]
+        return show_ids[0]
+
+    monkeypatch.setattr("partywire.podcast_agi.random.choice", choose)
+    stdout = StringIO()
+
+    run_agi([], StringIO("\n\n\n\n\n"), stdout)
+
+    assert (
+        f'PARTYWIRE_PODCAST_EPISODE "partywire/podcasts/wow-in-the-world/{wow_episode.id}"'
+        in stdout.getvalue()
+    )
 
 
 def test_podcast_agi_returns_empty_variables_when_service_is_disabled(

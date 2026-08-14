@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import sys
 from pathlib import Path
 from typing import TextIO
@@ -50,10 +51,20 @@ def _select(selector: str | None) -> tuple[str, str, str, str]:
         return "", "", "", ""
     if settings.get("enabled") is not True:
         return "", "", "", ""
+    multi_show_mode = settings.get("multi_show_mode", "menu")
+    if multi_show_mode not in {"menu", "random"}:
+        return "", "", "", ""
     temp_dir = Path(str(system.get("temp_dir", "/opt/partywire/cache")))
     audio_dir = Path(str(system.get("audio_dir", "/opt/partywire/audio/generated")))
     if not temp_dir.is_absolute() or not audio_dir.is_absolute():
         return "", "", "", ""
+    try:
+        recent_count = int(settings.get("recent_exclusion_count", 5))
+    except (TypeError, ValueError):
+        return "", "", "", ""
+    if not 0 <= recent_count <= 100:
+        return "", "", "", ""
+    library = PodcastLibrary(temp_dir / "podcasts" / "library.sqlite3")
     enabled_shows = [
         (str(show_id), show)
         for show_id, show in shows.items()
@@ -70,6 +81,21 @@ def _select(selector: str | None) -> tuple[str, str, str, str]:
     if selector is None:
         if len(enabled_shows) == 1:
             show_id = enabled_shows[0][0]
+        elif multi_show_mode == "random":
+            playable_show_ids = [
+                configured_id
+                for configured_id, _ in enabled_shows
+                if library.select(
+                    configured_id,
+                    recent_exclusion_count=recent_count,
+                    audio_root=audio_dir / "podcasts" / configured_id,
+                    record_play=False,
+                )
+                is not None
+            ]
+            if not playable_show_ids:
+                return "", "", "", ""
+            show_id = random.choice(playable_show_ids)
         else:
             digits = [str(show.get("menu_digit", "")).strip() for _, show in enabled_shows]
             extensions = [
@@ -123,13 +149,6 @@ def _select(selector: str | None) -> tuple[str, str, str, str]:
         or show.get("enabled") is not True
     ):
         return "", "", "", ""
-    try:
-        recent_count = int(settings.get("recent_exclusion_count", 5))
-    except (TypeError, ValueError):
-        return "", "", "", ""
-    if not 0 <= recent_count <= 100:
-        return "", "", "", ""
-    library = PodcastLibrary(temp_dir / "podcasts" / "library.sqlite3")
     episode = library.select(
         show_id,
         recent_exclusion_count=recent_count,

@@ -43,6 +43,7 @@ def app_config(tmp_path: Path) -> PartyWireConfig:
             "podcasts": {
                 "enabled": True,
                 "recent_exclusion_count": 2,
+                "multi_show_mode": "menu",
                 "default_show": "wow-in-the-world",
                 "shows": {
                     "wow-in-the-world": {

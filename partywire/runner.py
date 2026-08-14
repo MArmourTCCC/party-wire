@@ -137,6 +137,7 @@ def print_podcast_status(config: PartyWireConfig) -> bool:
     except ConfigurationError as exc:
         print(f"  invalid configuration: {exc}")
         return False
+    print(f"  multi-show mode: {settings.get('multi_show_mode', 'menu')}")
     podcast_library = PodcastLibrary(config.system.temp_dir / "podcasts" / "library.sqlite3")
     ok = True
     for show in shows.values():
