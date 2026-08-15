@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "partywire"
-version = "0.3.0"
+version = "0.4.0"
 description = "Telephone information and entertainment services for Asterisk"
 readme = "README.md"
 license = "MIT"
@@ -15,7 +15,15 @@ dependencies = [
     "requests>=2.32,<3.0",
     "feedparser>=6.0.11,<7.0",
     "piper-tts>=1.6,<2.0",
+    "aiohttp>=3.11,<4.0",
+    "openai>=2.0,<3.0",
 ]
+
+[tool.setuptools.package-data]
+"partywire.operator" = ["prompts/*.txt"]
+
+[tool.setuptools.packages.find]
+include = ["partywire*"]
 
 [project.urls]
 Homepage = "https://github.com/MArmourTCCC/party-wire"

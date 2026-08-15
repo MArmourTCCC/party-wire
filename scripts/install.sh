@@ -68,6 +68,7 @@ chmod 0755 \
     "$PROJECT_DIR/bin/partywire-joke-agi" \
     "$PROJECT_DIR/bin/partywire-story-agi" \
     "$PROJECT_DIR/bin/partywire-podcast-agi" \
+    "$PROJECT_DIR/bin/partywire-operator" \
     "$PROJECT_DIR/scripts/install.sh"
 
 # The live AGIs need write access only to their selector libraries so they can
@@ -157,7 +158,10 @@ install -m 0644 "$PROJECT_DIR/systemd/partywire-podcasts.service" \
     /etc/systemd/system/partywire-podcasts.service
 install -m 0644 "$PROJECT_DIR/systemd/partywire-podcasts.timer" \
     /etc/systemd/system/partywire-podcasts.timer
+install -m 0644 "$PROJECT_DIR/systemd/partywire-operator.service" \
+    /etc/systemd/system/partywire-operator.service
 ln -sfn "$PROJECT_DIR/bin/partywire" /usr/local/bin/partywire
+ln -sfn "$PROJECT_DIR/bin/partywire-operator" /usr/local/bin/partywire-operator
 
 ASTERISK_SOUND_DIR=${ASTERISK_SOUND_DIR:-/var/lib/asterisk/sounds}
 PARTYWIRE_SOUND_LINK=$ASTERISK_SOUND_DIR/partywire
@@ -226,6 +230,20 @@ if [ "$PODCASTS_ENABLED" = "yes" ]; then
 else
     systemctl disable --now partywire-podcasts.timer >/dev/null 2>&1 || true
     echo "Kids Podcast Line is not enabled in services.yaml; its timer was not enabled."
+fi
+
+# Mabel is opt-in because enabling it requires local secrets, a public HTTPS
+# webhook route, and PBX-specific SIP/TLS configuration. Always prepare the
+# short local fallback so dialing 0 can fail cleanly before those are ready.
+if ! runuser -u partywire -- "$PROJECT_DIR/bin/partywire" operator prepare; then
+    echo "Could not prepare the operator fallback prompt; check TTS." >&2
+fi
+if [ -r /etc/partywire/operator.env ] && \
+   grep -Eiq '^PARTYWIRE_OPERATOR_ENABLED=(true|1|yes|on)$' /etc/partywire/operator.env; then
+    systemctl enable --now partywire-operator.service
+else
+    systemctl disable --now partywire-operator.service >/dev/null 2>&1 || true
+    echo "Mabel is not enabled; create /etc/partywire/operator.env after reading docs/operator.md."
 fi
 
 echo "Party Wire installation complete."

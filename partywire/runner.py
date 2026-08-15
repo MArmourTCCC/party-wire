@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from partywire.audio import AudioPublisher, SoxConverter
+from partywire.catalog import TELEPHONE_SERVICES
 from partywire.config import ConfigurationError, PartyWireConfig, load_config
 from partywire.content import ContentLibrary
 from partywire.logging import configure_logging, service_logger
+from partywire.operator.config import load_operator_config
 from partywire.service import ServiceUnavailableError
 from partywire.services.jokes import JokesService, format_joke
 from partywire.services.podcasts import (
@@ -110,6 +112,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("list", help="list available services")
     subparsers.add_parser("status", help="show generated audio and cache status")
+    operator_parser = subparsers.add_parser("operator", help="manage telephone operator assets")
+    operator_parser.add_argument(
+        "action", choices=("prepare", "status"), nargs="?", default="status"
+    )
     return parser
 
 
@@ -265,12 +271,9 @@ def print_status(config: PartyWireConfig) -> int:
 
 
 def list_services(config: PartyWireConfig) -> int:
-    for name in SERVICE_REGISTRY:
-        enabled = bool(config.services.get(name, {}).get("enabled", False))
-        print(f"{name}\t{'enabled' if enabled else 'disabled'}")
-    if "podcasts" in config.services:
-        enabled = bool(config.services["podcasts"].get("enabled", False))
-        print(f"podcasts\t{'enabled' if enabled else 'disabled'}")
+    for service in TELEPHONE_SERVICES:
+        enabled = bool(config.services.get(service.key, {}).get("enabled", False))
+        print(f"{service.key}\t{'enabled' if enabled else 'disabled'}")
     return 0
 
 
@@ -524,6 +527,23 @@ def run_stories(config: PartyWireConfig, args: argparse.Namespace, logger: objec
 
 
 def run_service(config: PartyWireConfig, args: argparse.Namespace, logger: object) -> int:
+    if args.command == "operator":
+        operator = load_operator_config(config)
+        if args.action == "status":
+            print(f"{operator.name} operator: {'enabled' if operator.enabled else 'disabled'}")
+            print(f"Webhook: {operator.bind_host}:{operator.bind_port}{operator.webhook_path}")
+            print(f"Directory entries: {len(operator.directory)}")
+            print(f"Routable services: {len(operator.services)}")
+            return 0
+        log = service_logger(logger, "operator")
+        publisher = AudioPublisher(create_tts_provider(config.tts), SoxConverter(), log)
+        output = config.system.audio_dir / "operator-unavailable.ulaw"
+        publisher.publish(
+            "The Party Wire operator is temporarily unavailable. Please try again later.",
+            output,
+        )
+        print(f"Operator fallback prompt: {output}")
+        return 0
     if args.command == "jokes":
         return run_jokes(config, args, logger)
     if args.command == "stories":
@@ -560,7 +580,8 @@ def main(argv: list[str] | None = None) -> int:
     read_only_podcast = args.command == "podcasts" and args.podcast_action in {
         "list", "status", "episodes", "info"
     }
-    if read_only_podcast:
+    read_only_operator = args.command == "operator" and args.action == "status"
+    if read_only_podcast or read_only_operator:
         logger = logging.getLogger("partywire.read-only")
     else:
         try:

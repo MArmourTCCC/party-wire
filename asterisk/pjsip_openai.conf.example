@@ -1,0 +1,32 @@
+; Include this file from /etc/asterisk/pjsip.conf after adapting it to the
+; installed Asterisk topology. Party Wire does not install pjsip.conf.
+;
+; Reuse an existing TLS transport when one is already present. If none exists,
+; create one in pjsip.conf with the system CA bundle and server verification:
+;
+; [transport-tls]
+; type=transport
+; protocol=tls
+; bind=0.0.0.0:5061
+; ca_list_file=/etc/ssl/certs/ca-certificates.crt
+; verify_server=yes
+; method=tlsv1_2
+
+[partywire-openai]
+type=endpoint
+transport=transport-tls
+context=partywire-operator-targets
+disallow=all
+allow=ulaw
+aors=partywire-openai
+direct_media=no
+media_encryption=sdes
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+from_domain=sip.api.openai.com
+
+[partywire-openai]
+type=aor
+contact=sip:sip.api.openai.com:5061
+qualify_frequency=0

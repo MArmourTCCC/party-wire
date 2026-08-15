@@ -8,14 +8,21 @@ Internet is unavailable.
 
 | Extension | Service | Source | Refresh |
 | --- | --- | --- | --- |
+| 0 | Party Wire Operator (Mabel by default) | OpenAI Realtime native SIP | On demand |
 | 610 | Weather and local time | Open-Meteo | Every 5 minutes |
 | 611 | Dial-a-Joke | JokeAPI | Weekly |
 | 612 | Dial-a-Story | Approved LibriVox collections | Weekly |
 | 613 | Kids Podcast Line | Approved RSS feeds | Daily |
 | 614–619 | Direct podcast routes | Local podcast cache | — |
 
-During a call, Party Wire performs no downloads, API requests, text-to-speech generation, or media
-conversion. Asterisk only selects and plays files that are already stored locally.
+During calls to the prepared services, Party Wire performs no downloads, API requests,
+text-to-speech generation, or media conversion. Asterisk only selects and plays files that are
+already stored locally.
+
+The operator uses a separate optional AI control path: Asterisk sends its audio directly to OpenAI
+over SIP/TLS and Party Wire handles only signed webhooks, tool calls, and allowlisted SIP transfers.
+Its name is configured with `services.operator.name` and defaults to Mabel. See
+[docs/operator.md](docs/operator.md) for the security model and deployment steps.
 
 ## How it works
 
@@ -162,6 +169,7 @@ Most installations only need to edit `config/services.yaml`.
 | `services.jokes` | Library size, recent-history window, prompts, and pauses |
 | `services.stories` | Approved collections, duration filters, and storage limits |
 | `services.podcasts` | Approved feeds, cache sizes, title filters, and menu behavior |
+| `services.operator` | Webhook listener, restricted REFER template, and family directory |
 
 ### Content review
 

@@ -52,3 +52,23 @@ def test_podcast_dialplan_uses_only_local_agi_and_prepared_audio() -> None:
     assert "Playback(${PARTYWIRE_PODCAST_EPISODE})" in dialplan
     assert "Playback(partywire/podcasts-unavailable)" in dialplan
     assert "System(" not in dialplan
+
+
+def test_operator_dials_openai_with_secret_header_and_local_fallback() -> None:
+    dialplan = Path("asterisk/extensions_partywire.conf").read_text(encoding="utf-8")
+
+    assert "exten => 0,1,NoOp(Party Wire AI Operator)" in dialplan
+    assert "PJSIP/${PARTYWIRE_OPENAI_PROJECT_ID}@partywire-openai" in dialplan
+    assert "b(partywire-openai-header^s^1)" in dialplan
+    assert "PJSIP_HEADER(add,X-PartyWire-Operator-Secret)" in dialplan
+    assert "Playback(partywire/operator-unavailable)" in dialplan
+
+
+def test_operator_refer_context_is_an_explicit_internal_allowlist() -> None:
+    dialplan = Path("asterisk/extensions_partywire.conf").read_text(encoding="utf-8")
+    context = dialplan.split("[partywire-operator-targets]", 1)[1]
+
+    for extension in range(610, 614):
+        assert f"exten => {extension},1,Goto(partywire-services,{extension},1)" in context
+    assert "_X" not in context
+    assert "include =>" not in context.split("; For example", 1)[0]

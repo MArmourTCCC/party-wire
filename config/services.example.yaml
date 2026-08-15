@@ -17,6 +17,7 @@ tts:
 services:
   weather:
     enabled: true
+    extension: 610
     # Placeholder coordinates. Set these to the telephone's location before deployment.
     latitude: 0.0
     longitude: 0.0
@@ -25,6 +26,7 @@ services:
 
   jokes:
     enabled: true
+    extension: 611
     provider: jokeapi
     minimum_library_size: 50
     recent_exclusion_count: 10
@@ -39,6 +41,7 @@ services:
 
   stories:
     enabled: true
+    extension: 612
     provider: librivox
     # Only these manually approved children's collections are searched. Add
     # other LibriVox collection IDs after reviewing their catalog pages.
@@ -64,6 +67,7 @@ services:
 
   podcasts:
     enabled: true
+    extension: 613
     recent_exclusion_count: 5
     # menu: callers choose a show; random: 613 chooses any playable enabled show.
     multi_show_mode: menu
@@ -84,3 +88,28 @@ services:
           - ".*"
         exclude_title_patterns:
           - "^Trailer"
+
+  operator:
+    # Secrets and OpenAI identifiers belong in /etc/partywire/operator.env,
+    # not this tracked example. The environment setting overrides this flag.
+    enabled: false
+    name: Mabel
+    bind_host: 127.0.0.1
+    bind_port: 8080
+    webhook_path: /api/openai/realtime/webhook
+    model: gpt-realtime-2.1-mini
+    voice: ""
+    max_call_seconds: 900
+    # Replace this with a SIP host that routes REFER requests back to this PBX.
+    # Only configured extensions can be substituted into the template.
+    refer_uri_template: "sip:{extension}@pbx.example.invalid"
+    directory: []
+    # Add the household's existing extensions only in untracked services.yaml:
+    # directory:
+    #   - name: Thomas
+    #     aliases: [Tom]
+    #     extension: REPLACE_WITH_EXISTING_EXTENSION
+    #   - name: Eleanor
+    #     aliases: []
+    #     extension: REPLACE_WITH_EXISTING_EXTENSION
+    # Repeat for Cara, Matt, and Grandma using their real PBX extensions.

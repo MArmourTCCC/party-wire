@@ -183,7 +183,8 @@ def _greeting(now: datetime) -> str:
     return "Hello."
 
 
-def format_weather_announcement(data: dict[str, Any], now: datetime) -> str:
+def format_weather_summary(data: dict[str, Any], now: datetime) -> str:
+    """Format cached weather data without the dialplan's live-time lead-in."""
     current = data.get("current", {})
     daily = data.get("daily", {})
     if not isinstance(current, dict) or not isinstance(daily, dict):
@@ -208,11 +209,14 @@ def format_weather_announcement(data: dict[str, Any], now: datetime) -> str:
         parts.append(f"There is {article} {chance} percent chance of precipitation.")
     if forecast_condition != current_condition:
         parts.append(f"Expect {forecast_condition} for the rest of today.")
+    return " ".join(parts)
+
+
+def format_weather_announcement(data: dict[str, Any], now: datetime) -> str:
     # The dialplan appends the exact time with SayUnixTime when the call is
     # answered. Keeping only the lead-in here lets weather remain cached
     # without making the spoken clock stale.
-    parts.append("The current time is")
-    return " ".join(parts)
+    return f"{format_weather_summary(data, now)} The current time is"
 
 
 class WeatherService(Service):

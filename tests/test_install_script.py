@@ -1,6 +1,15 @@
 from pathlib import Path
 
 
+def test_operator_service_is_installed_but_requires_opt_in_environment() -> None:
+    installer = Path("scripts/install.sh").read_text(encoding="utf-8")
+
+    assert "partywire-operator.service" in installer
+    assert "/etc/partywire/operator.env" in installer
+    assert "PARTYWIRE_OPERATOR_ENABLED" in installer
+    assert '"$PROJECT_DIR/bin/partywire" operator prepare' in installer
+
+
 def test_installer_does_not_require_an_asterisk_account() -> None:
     installer = Path("scripts/install.sh").read_text(encoding="utf-8")
 

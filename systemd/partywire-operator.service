@@ -1,0 +1,30 @@
+[Unit]
+Description=Party Wire AI telephone operator control plane
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=partywire
+Group=partywire
+WorkingDirectory=/opt/partywire
+ExecStart=/opt/partywire/venv/bin/python -m partywire.operator.server
+Environment=PARTYWIRE_CONFIG=/opt/partywire/config/services.yaml
+EnvironmentFile=/etc/partywire/operator.env
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0027
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/partywire/logs
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
