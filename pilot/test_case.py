@@ -126,7 +126,7 @@ class ExpandedTests(unittest.TestCase):
         import routes
         source = (Path(__file__).resolve().parents[1]/"asterisk/extensions_partywire.conf").read_text()
         updated = routes.transform(source)
-        self.assertEqual(updated.count("EAGI(/opt/partywire-case/guard,"),4)
+        self.assertEqual(updated.count("EAGI(/opt/partywire/pilot/guard,"),4)
         self.assertIn("n(playback),EAGI",updated)
         self.assertEqual(routes.transform(updated),updated)
         self.assertEqual(routes.transform(updated,True),source)
