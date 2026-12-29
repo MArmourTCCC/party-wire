@@ -10,6 +10,28 @@ if [[ ${1:-} == remove ]]; then
   exit
 fi
 test -f "$dial"
+if [[ ${1:-} == tone-fix ]]; then
+  test -x "$root/run"
+  grep -Fxq '; BEGIN CASE PILOT' "$dial"
+  grep -Fxq '; END CASE PILOT' "$dial"
+  sed -n '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/p' "$dial" |
+    grep -E '^ same => n,E?AGI\(/opt/partywire-case/run(,--eagi)?\)$' >/dev/null || {
+    echo 'Expected installed pilot route missing' >&2
+    exit 1
+  }
+  "$root/env/bin/python" -m py_compile case.py
+  stamp=$(date +%s)
+  cp -a "$dial" "$dial.case-$stamp"
+  cp -a "$root/case.py" "$root/case.py.$stamp"
+  cp -a "$root/run" "$root/run.$stamp"
+  install -m 644 case.py "$root/case.py"
+  printf '%s\n' '#!/bin/sh' 'exec /opt/partywire-case/env/bin/python /opt/partywire-case/case.py "$@"' > "$root/run"
+  sed -i '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/s|AGI(/opt/partywire-case/run)|EAGI(/opt/partywire-case/run,--eagi)|' "$dial"
+  echo "Backup suffix: $stamp"
+  asterisk -rx 'dialplan reload'
+  asterisk -rx 'dialplan show 614@partywire-services'
+  exit
+fi
 grep -Fxq '[partywire-services]' "$dial"
 if sed '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$dial" | grep -Eq '^[[:space:]]*exten[[:space:]]*=>[[:space:]]*614[[:space:]]*,'; then
   echo '614 already has an explicit route. Inspect it before proceeding.' >&2
@@ -67,11 +89,11 @@ if [[ ! -f model/am/final.mdl ]]; then
   rm model.zip
 fi
 /opt/partywire/venv/bin/python case.py build "$voice"
-printf '%s\n' '#!/bin/sh' 'exec /opt/partywire-case/env/bin/python /opt/partywire-case/case.py' > run
+printf '%s\n' '#!/bin/sh' 'exec /opt/partywire-case/env/bin/python /opt/partywire-case/case.py "$@"' > run
 chmod 755 run
 runuser -u "$pbx_user" -- env/bin/python -c 'import vosk,case; m=vosk.Model(str(case.ROOT/"model")); assert all(m.vosk_model_find_word(n)>=0 for n in case.profiles()); assert open("who.ulaw","rb").read(1)'
 cp -a "$dial" "$dial.case-$(date +%s)"
 sed -i '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$dial"
-sed -i '/^\[partywire-services\]$/a ; BEGIN CASE PILOT\nexten => 614,1,Answer()\n same => n,AGI(/opt/partywire-case/run)\n same => n,Hangup()\n; END CASE PILOT' "$dial"
+sed -i '/^\[partywire-services\]$/a ; BEGIN CASE PILOT\nexten => 614,1,Answer()\n same => n,EAGI(/opt/partywire-case/run,--eagi)\n same => n,Hangup()\n; END CASE PILOT' "$dial"
 asterisk -rx 'dialplan reload'
 asterisk -rx 'dialplan show 614@partywire-services'
