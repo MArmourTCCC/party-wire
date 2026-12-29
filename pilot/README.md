@@ -24,3 +24,14 @@ Check two different names, hanging up a minute into episode one for the first li
     sudo bash pilot/install.sh remove
 
 This restores the pattern route without removing the cached files or bookmarks under /opt/partywire-case.
+
+
+## Panasonic disconnect detection
+
+For an existing pilot, finish active pilot calls first. From the repository root run
+
+    sudo bash pilot/install.sh tone-fix
+
+This backs up the dialplan, wrapper and player, then updates only the pilot and reloads the dialplan. Verify extension 614 shows EAGI with --eagi. The player monitors incoming 8 kHz signed linear audio on descriptor 3 for four bursts near 345 and 444 Hz spaced about half a second apart. Detection uses memory only. It requires the PBX tone to reach Asterisk. A similar sound from a caller could also end playback.
+
+Hang up during playback, wait five seconds and check with sudo asterisk -rx 'core show channels verbose'. Confirm the test channel disappeared and redial with the same name to check resume.
