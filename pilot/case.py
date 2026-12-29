@@ -65,7 +65,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1] / "var" / "case"
 STATE = ROOT / "state"
 PROMPTS = {
     "shows": "Say one for Young Ben Franklin, two for Mars Patel, or three for The Hollow.",
@@ -94,7 +94,7 @@ def build():
             subprocess.run([sys.executable, "-m", "piper", "-m", sys.argv[2], "-f", wav],
                            input=text.encode(), check=True)
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", wav, "-ar", "8000",
-                            "-ac", "1", "-f", "mulaw", str(ROOT / (key + ".ulaw"))], check=True)
+                            "-ac", "1", "-f", "mulaw", str(Path(sys.argv[3]) / (key + ".ulaw"))], check=True)
 
 def agi(cmd):
     print(cmd, flush=True)
