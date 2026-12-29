@@ -1,4 +1,4 @@
-"""Play already selected Party Wire clips with the pilot disconnect detector."""
+"""Play already selected Party Wire clips with the shared disconnect detector."""
 import re
 import sys
 import case

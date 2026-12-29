@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import sys
 
-PLAYER = "/opt/partywire/pilot/guard"
+PLAYER = "/opt/partywire/casefiles/guard"
 BLOCKS = {
     "610": ("weather", ["Playback(partywire/weather)"]),
     "611": ("joke", ["Playback(${PARTYWIRE_JOKE})"]),
@@ -17,6 +17,9 @@ BLOCKS = {
 
 
 def transform(text, remove=False):
+    # Accept deployed routes from the previous release on the first upgrade.
+    text = text.replace("EAGI(/opt/partywire/pilot/guard,", f"EAGI({PLAYER},")
+    text = re.sub(r"^; (BEGIN|END) CASE PILOT$", r"; \1 CASE FILES", text, flags=re.M)
     lines = text.splitlines(keepends=True)
     context = ext = None
     found = set()

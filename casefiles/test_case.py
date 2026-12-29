@@ -126,9 +126,18 @@ class ExpandedTests(unittest.TestCase):
         import routes
         source = (Path(__file__).resolve().parents[1]/"asterisk/extensions_partywire.conf").read_text()
         updated = routes.transform(source)
-        self.assertEqual(updated.count("EAGI(/opt/partywire/pilot/guard,"),4)
+        self.assertEqual(updated.count("EAGI(/opt/partywire/casefiles/guard,"),4)
         self.assertIn("n(playback),EAGI",updated)
         self.assertEqual(routes.transform(updated),updated)
         self.assertEqual(routes.transform(updated,True),source)
         with self.assertRaises(ValueError):
             routes.transform(source.replace("Playback(partywire/weather)", "NoOp()"))
+
+    def test_previous_routes(self):
+        import routes
+        source = (Path(__file__).resolve().parents[1]/"asterisk/extensions_partywire.conf").read_text()
+        expected = routes.transform(source)
+        previous = expected.replace("/casefiles/guard", "/pilot/guard")
+        block = "; BEGIN CASE PILOT\n; END CASE PILOT\n"
+        self.assertEqual(routes.transform(previous + block),
+                         expected + block.replace("PILOT", "FILES"))

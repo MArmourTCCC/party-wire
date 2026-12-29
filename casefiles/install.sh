@@ -2,7 +2,6 @@
 set -euo pipefail
 cd /opt/partywire
 root=/opt/partywire/var/case
-old=/opt/partywire-case
 dial=/etc/asterisk/extensions_partywire.conf
 test "$(id -u)" = 0
 test -f "$dial"
@@ -22,35 +21,35 @@ trap 'rm -f "$tmp"; rm -rf "$stage"' EXIT
 cp -p "$dial" "$tmp"
 cp -p "$dial" "$stage/original"
 if [[ ${1:-} == remove ]]; then
-  python3 pilot/routes.py "$tmp" remove
-  sed -i '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$tmp"
+  python3 casefiles/routes.py "$tmp" remove
+  sed -i '/^; BEGIN CASE FILES$/,/^; END CASE FILES$/d' "$tmp"
 else
-  python3 pilot/routes.py "$tmp" add
-  if grep -Fxq '; BEGIN CASE PILOT' "$tmp"; then
-    grep -Fxq '; END CASE PILOT' "$tmp"
-    sed -i '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$tmp"
+  python3 casefiles/routes.py "$tmp" add
+  if grep -Fxq '; BEGIN CASE FILES' "$tmp"; then
+    grep -Fxq '; END CASE FILES' "$tmp"
+    sed -i '/^; BEGIN CASE FILES$/,/^; END CASE FILES$/d' "$tmp"
   fi
   if grep -Eq '^[[:space:]]*exten[[:space:]]*=>[[:space:]]*614[[:space:]]*,' "$tmp"; then
     echo "Existing custom 614 route, stopping." >&2
     exit 1
   fi
-  sed -i '/^\[partywire-services\]$/a ; BEGIN CASE PILOT\nexten => 614,1,Answer()\n same => n,EAGI(/opt/partywire/pilot/run,--eagi)\n same => n,Hangup()\n; END CASE PILOT' "$tmp"
-  grep -Fq 'EAGI(/opt/partywire/pilot/run,--eagi)' "$tmp"
+  sed -i '/^\[partywire-services\]$/a ; BEGIN CASE FILES\nexten => 614,1,Answer()\n same => n,EAGI(/opt/partywire/casefiles/run,--eagi)\n same => n,Hangup()\n; END CASE FILES' "$tmp"
+  grep -Fq 'EAGI(/opt/partywire/casefiles/run,--eagi)' "$tmp"
   if grep -Fq '/opt/partywire-case/' "$tmp"; then echo 'Extra legacy route found'; exit 1; fi
+  chmod 755 casefiles/run casefiles/guard
+  if [[ ${1:-} == routes-only ]]; then
+    test -f "$root/installed"
+    test -s "$root/profiles.json"
+    test -s "$root/shows.ulaw"
+    test -f "$root/model/am/final.mdl"
+    venv/bin/python -c 'import sys; sys.path.insert(0,"casefiles"); import guard,case,vosk'
+  else
   pid=$(pgrep -x asterisk)
   [[ $pid =~ ^[1-9][0-9]*$ ]]
   user=$(id -nu "$(awk '$1=="Uid:" {print $3}' "/proc/$pid/status")")
   install -d -m 755 "$root"
   install -d -o partywire -m 755 "$root/media"
   install -d -o "$user" -m 700 "$root/state"
-  if [[ ! -e "$root/installed" && -d $old ]]; then
-    cp -a "$old/profiles.json" "$root/"
-    if [[ ! -d $root/model ]]; then
-      cp -a "$old/model" "$root/model.tmp.$$"
-      mv "$root/model.tmp.$$" "$root/model"
-    fi
-    cp -an "$old/media/." "$root/media/"
-  fi
   if [[ ! -f "$root/profiles.json" ]]; then
     venv/bin/python - "$@" <<'PY'
 import sys,re,json
@@ -69,18 +68,14 @@ PY
     mv "$stage/vosk-model-small-en-us-0.15" "$root/model"
   fi
   venv/bin/python -m pip install 'vosk==0.3.45'
-  chmod 755 pilot/run pilot/guard
-  runuser -u partywire -- env PYTHONPATH=/opt/partywire /opt/partywire/venv/bin/python pilot/episodes.py "$root/media"
-  venv/bin/python pilot/case.py build voices/en_US-lessac-medium.onnx "$stage"
-  runuser -u "$user" -- venv/bin/python -c 'import sys; sys.path.insert(0,"pilot"); import guard,case,vosk; m=vosk.Model(str(case.ROOT/"model")); assert all(m.vosk_model_find_word(w)>=0 for w in case.profiles()+list(case.SHOWS))'
-  idle
-  cmp -s "$dial" "$stage/original" || { echo "Dialplan changed. Retry."; exit 1; }
+  runuser -u partywire -- env PYTHONPATH=/opt/partywire /opt/partywire/venv/bin/python casefiles/episodes.py "$root/media"
+  venv/bin/python casefiles/case.py build voices/en_US-lessac-medium.onnx "$stage"
+  runuser -u "$user" -- venv/bin/python -c 'import sys; sys.path.insert(0,"casefiles"); import guard,case,vosk; m=vosk.Model(str(case.ROOT/"model")); assert all(m.vosk_model_find_word(w)>=0 for w in case.profiles()+list(case.SHOWS))'
   install -m 644 "$stage"/*.ulaw "$root/"
-  if [[ ! -e "$root/installed" && -d $old ]]; then
-    cp -a "$old/state/." "$root/state/"
-    diff -qr "$old/state" "$root/state"
   fi
 fi
+idle
+cmp -s "$dial" "$stage/original" || { echo "Dialplan changed. Retry."; exit 1; }
 backup="$dial.case-$(date +%s%N)"
 cp -a "$dial" "$backup"
 echo "Backup: $backup"
@@ -89,7 +84,7 @@ verify() {
   asterisk -rx 'dialplan reload' || return 1
   if [[ ${1:-} != remove ]]; then
     for ext in 610 611 612 613 614; do
-      asterisk -rx "dialplan show $ext@partywire-services" | grep -F 'EAGI(/opt/partywire/pilot/' || return 1
+      asterisk -rx "dialplan show $ext@partywire-services" | grep -F 'EAGI(/opt/partywire/casefiles/' || return 1
     done
   fi
 }

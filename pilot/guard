@@ -1,2 +1,0 @@
-#!/bin/sh
-exec /opt/partywire/venv/bin/python /opt/partywire/pilot/guard.py "$@"

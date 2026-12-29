@@ -1,4 +1,4 @@
-"""Local voice pilot. Play the original podcast audio with independent bookmarks."""
+"""Case Files. Play the original podcast audio with independent bookmarks."""
 import time
 import math
 import os
