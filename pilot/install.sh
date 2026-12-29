@@ -15,14 +15,35 @@ if sed '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$dial" | grep -Eq '^[[:sp
   echo '614 already has an explicit route. Inspect it before proceeding.' >&2
   exit 1
 fi
-for exe in asterisk ffmpeg curl python3; do command -v "$exe"; done
-id asterisk
+for exe in asterisk ffmpeg sox curl python3 runuser; do command -v "$exe"; done
+# Use the daemon's effective UID, not the owner of the CLI or its socket.
+detect_account() {
+  local pid uid
+  pid=$(systemctl show asterisk.service -p MainPID --value 2>/dev/null || true)
+  if [[ ! $pid =~ ^[1-9][0-9]*$ ]]; then
+    pid=$(pgrep -x asterisk || true)
+  fi
+  if [[ ! $pid =~ ^[1-9][0-9]*$ ]] || [[ $(cat "/proc/$pid/comm") != asterisk ]]; then
+    echo "Cannot identify one Asterisk daemon. Set ASTERISK_USER explicitly." >&2
+    return 1
+  fi
+  uid=$(awk '$1 == "Uid:" {print $3}' "/proc/$pid/status")
+  [[ $uid =~ ^[0-9]+$ ]] || return 1
+  id -nu "$uid"
+}
+pbx_user=${ASTERISK_USER:-$(detect_account)}
+id "$pbx_user" >/dev/null
+echo "Asterisk runtime account: $pbx_user"
 voice=/opt/partywire/voices/en_US-lessac-medium.onnx
 test -r "$voice" || { echo "Missing $voice"; exit 1; }
 test "$#" -gt 0 || { echo "Supply one or more lowercase first names"; exit 1; }
 umask 022
 install -d -m 755 "$root"
-install -d -o asterisk -g "$(id -gn asterisk)" -m 700 "$root/state"
+install -d -o "$pbx_user" -g "$(id -gn "$pbx_user")" -m 700 "$root/state"
+if [[ -n $(find "$root/state" -maxdepth 1 -type f ! -user "$pbx_user" -print -quit) ]]; then
+  echo "Existing bookmarks belong to another account. Check $root/state before upgrading." >&2
+  exit 1
+fi
 install -m 644 episodes.py "$root/"
 install -d -m 755 -o partywire "$root/media"
 runuser -u partywire -- env PYTHONPATH=/opt/partywire /opt/partywire/venv/bin/python "$root/episodes.py" "$root/media"
@@ -48,7 +69,7 @@ fi
 /opt/partywire/venv/bin/python case.py build "$voice"
 printf '%s\n' '#!/bin/sh' 'exec /opt/partywire-case/env/bin/python /opt/partywire-case/case.py' > run
 chmod 755 run
-runuser -u asterisk -- env/bin/python -c 'import vosk,case; m=vosk.Model(str(case.ROOT/"model")); assert all(m.vosk_model_find_word(n)>=0 for n in case.profiles()); assert open("who.ulaw","rb").read(1)'
+runuser -u "$pbx_user" -- env/bin/python -c 'import vosk,case; m=vosk.Model(str(case.ROOT/"model")); assert all(m.vosk_model_find_word(n)>=0 for n in case.profiles()); assert open("who.ulaw","rb").read(1)'
 cp -a "$dial" "$dial.case-$(date +%s)"
 sed -i '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$dial"
 sed -i '/^\[partywire-services\]$/a ; BEGIN CASE PILOT\nexten => 614,1,Answer()\n same => n,AGI(/opt/partywire-case/run)\n same => n,Hangup()\n; END CASE PILOT' "$dial"
