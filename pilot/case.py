@@ -55,7 +55,7 @@ class Disconnect:
 
 detector = None
 
-from episodes import TITLES
+from episodes import SHOWS
 import fcntl
 import json
 import re
@@ -68,6 +68,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / "state"
 PROMPTS = {
+    "shows": "Say one for Young Ben Franklin, two for Mars Patel, or three for The Hollow.",
     "who": "Welcome to the Case Files. After the beep, say your first name, or say guest.",
     "retry": "I missed that. Try again after the beep.",
     "bye": "Let's try again another time. Goodbye.",
@@ -75,15 +76,16 @@ PROMPTS = {
     "choice": "Say continue, start over, or change name.",
     "again": "You finished the season. Say start over, or change name.",
     "between": "Say next to keep listening, or hang up and call back later.",
-    "done": "That was the last episode of Young Ben Franklin. Thanks for listening.",
+    "done": "That was the last episode of this season. Thanks for listening.",
     "missing": "This episode is unavailable. Please try again later.",
 }
 def profiles():
     return json.loads((ROOT / "profiles.json").read_text())
 
 def build():
-    for n, title in enumerate(TITLES, 1):
-        PROMPTS[f"intro-{n}"] = f"Young Ben Franklin. Season two. Episode {n}. {title}."
+    for key, (_, _, name, _, _, titles) in SHOWS.items():
+        for n, title in enumerate(titles, 1):
+            PROMPTS[f"show-{key}-{n}"] = f"{name}. Episode {n}. {title}."
     for name in profiles():
         PROMPTS["name-" + name] = "Detective " + name + "."
     for key, text in PROMPTS.items():
@@ -144,12 +146,15 @@ def ask(model, prompt, words):
     play("bye")
     raise EOFError
 
-def stream(n, offset):
-    line = agi(f'STREAM FILE {ROOT / "media" / f"ben-s2-{n}"} "" {offset}')
+def stream(n, offset, prefix):
+    line = agi(f'STREAM FILE {ROOT / "media" / f"{prefix}-{n}"} "" {offset}')
     if line.split()[1] != "result=0" or "SUCCESS" not in agi("GET VARIABLE PLAYBACKSTATUS"):
         raise EOFError
 
-def listen_season(path, speak, listen, playback=stream, clock=time.monotonic):
+def listen_season(path, speak, listen, playback=None, clock=time.monotonic, key="one"):
+    _, prefix, _, _, _, titles = SHOWS[key]
+    if playback is None:
+        playback = lambda n, offset: stream(n, offset, prefix)
     n, position = json.loads(path.read_text()) if path and path.exists() else (1, 0)
 
     def save(number, samples):
@@ -158,7 +163,7 @@ def listen_season(path, speak, listen, playback=stream, clock=time.monotonic):
             temp.write_text(json.dumps([number, samples]))
             temp.replace(path)
 
-    finished = n > len(TITLES)
+    finished = n > len(titles)
     choice = listen("again" if finished else "choice",
                     ([] if finished else ["continue"]) + ["start over", "change name"])
     if choice == "change name":
@@ -166,13 +171,13 @@ def listen_season(path, speak, listen, playback=stream, clock=time.monotonic):
     if choice == "start over":
         n, position = 1, 0
         save(n, position)
-    while n <= len(TITLES):
-        media = ROOT / "media" / f"ben-s2-{n}.ulaw"
+    while n <= len(titles):
+        media = ROOT / "media" / f"{prefix}-{n}.ulaw"
         if not media.is_file() or media.stat().st_size < 8000:
             speak("missing")
             return False
         size = media.stat().st_size
-        speak(f"intro-{n}")
+        speak(f"show-{key}-{n}")
         offset = max(0, min(position, size) - 80000)
         started = clock()
         try:
@@ -184,10 +189,14 @@ def listen_season(path, speak, listen, playback=stream, clock=time.monotonic):
             raise
         n, position = n + 1, 0
         save(n, 0)
-        if n <= len(TITLES):
+        if n <= len(titles):
             listen("between", ["next"])
     speak("done")
     return False
+
+def bookmark(name, key):
+    return STATE / f"{name}-{SHOWS[key][0]}.json" if name != "guest" else None
+
 
 def main():
     global detector
@@ -203,14 +212,15 @@ def main():
     for _ in range(3):
         name = ask(model, "who", names)
         play("name-"+name)
-        path = STATE / (name+"-ben2.json") if name != "guest" else None
+        key = ask(model, "shows", list(SHOWS))
+        path = bookmark(name, key)
         with tempfile.TemporaryFile(dir=STATE) if not path else path.with_suffix(".lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 play("busy")
                 return
-            if not listen_season(path, play, lambda p,w: ask(model,p,w)):
+            if not listen_season(path, play, lambda p,w: ask(model,p,w), key=key):
                 return
 
 if __name__ == "__main__":
@@ -222,3 +232,4 @@ if __name__ == "__main__":
             main()
         except (EOFError, BrokenPipeError):
             pass
+
