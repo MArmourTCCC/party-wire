@@ -1,25 +1,26 @@
-# The Case Files | voice trial
+# Case Files | a voice-controlled podcast line
 
-This is a three-scene original detective game for a rotary phone, not a podcast importer. No family names are bundled. Use a distinct first name per player. The caller says a name after the beep, hears it back and says "continue", "start over" or "change name". Say "next" to save and advance or "repeat" to hear the current scene. Hang up at any point. Later calls resume at the start of the unfinished scene. Guest has no saved progress. Voice selection is not authentication. Anyone can select another name.
+Dial 24 (Asterisk 614) to listen to [Young Ben Franklin, season two](https://gzmshows.com/shows/young-ben-franklin/). The installer downloads the eight publisher episodes in advance from [ART19](https://rss.art19.com/gzm-young-ben-franklin) using the existing Party Wire downloader and converter. No podcast audio is committed. Piper only speaks navigation and titles. The feed can contain ads. Only the eight named episodes qualify. Missing or ambiguous feed entries stop setup. This is a single-season pilot.
 
-## Before installing
+## On the Pi
 
-On the Debian Pi check the existing wiring and routing. Dial 24 and confirm that it reaches 614 via the HT881. Check these from the shell:
+Confirm 24 routes to 614 and check for other users of that shortcut first.
 
     sudo asterisk -rx 'dialplan show 24@from-ht881'
     sudo asterisk -rx 'dialplan show 614@partywire-services'
-    sudo asterisk -rx 'dialplan show 613@partywire-services'
 
-The exact 614 entry takes precedence over the direct podcast pattern. This temporarily replaces the direct shortcut for any show on 614, including Wow in the example config. 23/613 and its normal menu remain independent. Check for any other routes to 614 including public IVRs before enabling. Requires the stock Party Wire path, Asterisk running as asterisk, Debian python3-venv, curl, ffmpeg and the installed Lessac Piper voice. Run from a checkout of this branch:
+The exact 614 entry replaces the default direct podcast shortcut, including Wow if assigned there. 23/613 keeps its own behavior. Requires Party Wire with podcast support in /opt/partywire, default Lessac voice, Debian python3-venv, ffmpeg, SoX, curl, and the asterisk and partywire accounts. Allow 500 MB free. From the checkout run with your own lowercase first names:
 
     sudo bash pilot/install.sh alice james
 
-Substitute lowercase names. Model vocabulary is checked before installing the route. Use a familiar nickname if a name fails. The installer downloads Vosk and a checksum-verified model to /opt/partywire-case. It creates prompts offline using the existing Piper installation, backs up extensions_partywire.conf and reloads the dialplan. No restart. A new model is loaded per call, so expect a short startup delay. Only speak after the beep. Responses are captured for up to 4.5 seconds in temporary RAM-backed files, removed after processing. The pilot does not store voiceprints. Existing PBX recording policies are separate.
+Rerun to upgrade an earlier pilot. Cached episodes are reused. The installer backs up extensions_partywire.conf, adds a marked route and reloads the dialplan. It leaves services.yaml alone.
 
-Try two names, advancing only the first, then call again with the first name. A misheard name can be changed before progress is written. Test silence and guest too. Run offline tests from pilot with python3 -m unittest test_case. If the menu does not answer, check sudo asterisk -rvvv for the route, AGI or recording errors.
+Say your first name after the beep. Listen for the name, then say “continue”, “start over” (season premiere), or “change name”. Say “next” after each episode or hang up. A completed episode advances the bookmark before the next prompt. An interrupted episode resumes about ten seconds back using elapsed playback time. A hard process or power failure may lose in-episode progress. Guest starts fresh. Names select profiles, not authentication. Anyone can select another name. Speech uses short temporary files in /dev/shm, cleaned up on normal exit and hangup. No voiceprints are saved.
 
-## Roll back
+Check two different names, hanging up a minute into episode one for the first listener. Confirm the second starts at the beginning and the first resumes. Check 23 separately. Run offline tests from pilot with python3 -m unittest test_case. Check Asterisk console output with sudo asterisk -rvvv.
+
+## Remove the route
 
     sudo bash pilot/install.sh remove
 
-This removes the marked dialplan entry and reloads Asterisk. The model and bookmarks remain in /opt/partywire-case. Replacing the entire deployed dialplan from Party Wire also removes the pilot entry.
+This restores the pattern route without removing the cached files or bookmarks under /opt/partywire-case.
