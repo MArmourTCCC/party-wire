@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/partywire/venv/bin/python /opt/partywire/casefiles/guard.py "$@"

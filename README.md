@@ -368,3 +368,8 @@ or podcast services. See [CONTRIBUTING.md](CONTRIBUTING.md) for coding and pull-
 ## License
 
 Party Wire is released under the [MIT License](LICENSE).
+
+
+## Case Files and Panasonic disconnect detection
+
+[Case Files](casefiles/README.md) adds a voice menu for serialized mysteries on 614, independent bookmarks per listener and series, and disconnect detection for recorded playback on 610 through 614. Stories and regular podcasts retain their existing selection rules. Follow the linked instructions to install or upgrade the live dialplan.
