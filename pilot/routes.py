@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import sys
 
-PLAYER = "/opt/partywire-case/guard"
+PLAYER = "/opt/partywire/pilot/guard"
 BLOCKS = {
     "610": ("weather", ["Playback(partywire/weather)"]),
     "611": ("joke", ["Playback(${PARTYWIRE_JOKE})"]),
