@@ -1,37 +1,37 @@
-# Case Files | a voice-controlled podcast line
+# Party Wire playback and Case Files
 
-Dial 24 (Asterisk 614) to listen to [Young Ben Franklin, season two](https://gzmshows.com/shows/young-ben-franklin/). The installer downloads the eight publisher episodes in advance from [ART19](https://rss.art19.com/gzm-young-ben-franklin) using the existing Party Wire downloader and converter. No podcast audio is committed. Piper only speaks navigation and titles. The feed can contain ads. Only the eight named episodes qualify. Missing or ambiguous feed entries stop setup. This is a single-season pilot.
+The normal checkout at /opt/partywire owns the player, Python environment and runtime files. The directory name pilot is retained for the feature branch. The original services.yaml and service selectors are unchanged.
 
-## On the Pi
+## Moving an existing Case Files pilot
 
-Confirm 24 routes to 614 and check for other users of that shortcut first.
+Wait for an idle PBX. From the temporary clone as its owner run
 
-    sudo asterisk -rx 'dialplan show 24@from-ht881'
-    sudo asterisk -rx 'dialplan show 614@partywire-services'
+    cd ~/partywire-case-pilot
+    git pull --ff-only
+    bash pilot/migrate.sh
 
-The exact 614 entry replaces the default direct podcast shortcut, including Wow if assigned there. 23/613 keeps its own behavior. Requires Party Wire with podcast support in /opt/partywire, default Lessac voice, Debian python3-venv, ffmpeg, SoX, curl, and the partywire account. The installer uses the running Asterisk daemon’s effective user for bookmarks and preflight checks. If detection is ambiguous, inspect `ps -C asterisk -o pid,euser:32,args` and pass the verified account as `sudo ASTERISK_USER=actual_account bash pilot/install.sh alice james`. Allow 500 MB free. From the checkout run with your own lowercase first names:
+This transfers the checked-out branch into /opt/partywire using a local Git bundle. It switches the normal checkout to pilot/rotary-case-files and retains the prior local branch. The switch can fail if local changes conflict. It requires matching existing podcast implementation, installer and dialplan template. No merge or push is performed. A failed install can leave the checkout on the new branch. Correct the reported error and rerun before cleanup.
+
+The installer uses the existing Party Wire venv, installs Vosk, copies profiles, cached audio, speech model and bookmarks into var/case on migration and stages new prompts. It downloads 18 additional episodes from ART19 and checks the episode lists. Allow 2 GB free. Keep all extensions idle during migration. The live dialplan is backed up and checked after reload. A failed route check restores the prior dialplan.
+
+Test 22 and 23 by hanging up mid-playback, checking the channel clears, then redialing. Each call uses the existing selection policy and starts at the beginning, even if the selector repeats a title. Weather and jokes use the detector during recorded playback too. This does not monitor SayUnixTime or Read. Repeating Panasonic tones on incoming audio trigger release. A caller playing a similar signal could also end the call.
+
+On 24 say your name, then one for Young Ben Franklin season two, two for The Unexplainable Disappearance of Mars Patel season one or three for The Hollow season one. Say continue, start over or change name. Say next at the end of an episode. Named profiles have separate bookmarks per show with about ten seconds of replay on resume. Guest starts fresh. Names provide selection only. Test a second series and return to your first. Ads can be included in publisher audio.
+
+Only after testing, remove the old runtime and the temporary checkout with
+
+    cd ~/partywire-case-pilot
+    bash pilot/migrate.sh cleanup
+    cd /opt/partywire
+
+Cleanup checks for legacy dialplan references, missing migrated files and unexpected files. Resolve any warnings manually. Keep var/case backed up. The dialplan backup from before migration requires the legacy runtime, so after cleanup use the remove command below instead.
+
+## Normal installation and maintenance
+
+For a fresh setup complete the base Party Wire installation and install its stock dialplan first. Run the following from /opt/partywire with your own lowercase first names
 
     sudo bash pilot/install.sh alice james
 
-Rerun to upgrade an earlier pilot. Cached episodes are reused. The installer backs up extensions_partywire.conf, adds a marked route and reloads the dialplan. It leaves services.yaml alone.
+For updates after migration, run sudo bash pilot/install.sh from /opt/partywire after updating the checkout. Existing names are retained. Reapply this step if the stock dialplan is reinstalled. To restore stock playback and drop the explicit 614 route, keeping data, run sudo bash pilot/install.sh remove.
 
-Say your first name after the beep. Listen for the name, then say “continue”, “start over” (season premiere), or “change name”. Say “next” after each episode or hang up. A completed episode advances the bookmark before the next prompt. An interrupted episode resumes about ten seconds back using elapsed playback time. A hard process or power failure may lose in-episode progress. Guest starts fresh. Names select profiles, not authentication. Anyone can select another name. Speech uses short temporary files in /dev/shm, cleaned up on normal exit and hangup. No voiceprints are saved.
-
-Check two different names, hanging up a minute into episode one for the first listener. Confirm the second starts at the beginning and the first resumes. Check 23 separately. Run offline tests from pilot with python3 -m unittest test_case. Check Asterisk console output with sudo asterisk -rvvv.
-
-## Remove the route
-
-    sudo bash pilot/install.sh remove
-
-This restores the pattern route without removing the cached files or bookmarks under /opt/partywire-case.
-
-
-## Panasonic disconnect detection
-
-For an existing pilot, finish active pilot calls first. From the repository root run
-
-    sudo bash pilot/install.sh tone-fix
-
-This backs up the dialplan, wrapper and player, then updates only the pilot and reloads the dialplan. Verify extension 614 shows EAGI with --eagi. The player monitors incoming 8 kHz signed linear audio on descriptor 3 for four bursts near 345 and 444 Hz spaced about half a second apart. Detection uses memory only. It requires the PBX tone to reach Asterisk. A similar sound from a caller could also end playback.
-
-Hang up during playback, wait five seconds and check with sudo asterisk -rx 'core show channels verbose'. Confirm the test channel disappeared and redial with the same name to check resume.
+Run offline tests with python3 -m unittest discover -s pilot.
