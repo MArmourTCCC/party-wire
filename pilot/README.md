@@ -9,7 +9,7 @@ Confirm 24 routes to 614 and check for other users of that shortcut first.
     sudo asterisk -rx 'dialplan show 24@from-ht881'
     sudo asterisk -rx 'dialplan show 614@partywire-services'
 
-The exact 614 entry replaces the default direct podcast shortcut, including Wow if assigned there. 23/613 keeps its own behavior. Requires Party Wire with podcast support in /opt/partywire, default Lessac voice, Debian python3-venv, ffmpeg, SoX, curl, and the asterisk and partywire accounts. Allow 500 MB free. From the checkout run with your own lowercase first names:
+The exact 614 entry replaces the default direct podcast shortcut, including Wow if assigned there. 23/613 keeps its own behavior. Requires Party Wire with podcast support in /opt/partywire, default Lessac voice, Debian python3-venv, ffmpeg, SoX, curl, and the partywire account. The installer uses the running Asterisk daemon’s effective user for bookmarks and preflight checks. If detection is ambiguous, inspect `ps -C asterisk -o pid,euser:32,args` and pass the verified account as `sudo ASTERISK_USER=actual_account bash pilot/install.sh alice james`. Allow 500 MB free. From the checkout run with your own lowercase first names:
 
     sudo bash pilot/install.sh alice james
 
