@@ -53,3 +53,24 @@ class PodcastTests(unittest.TestCase):
             (media/"ben-s2-2.ulaw").unlink()
             self.assertEqual(call(a,["continue"]),[])
             self.assertEqual(json.loads(a.read_text()),[2,0])
+
+
+class DisconnectTests(unittest.TestCase):
+    def test_cadence(self):
+        import math
+        from array import array
+
+        def burst(hz):
+            return array("h", (int(3000 * math.sin(math.tau * hz * i / 8000))
+                               for i in range(2040)))
+
+        low, high = burst(345), burst(444)
+        dual = array("h", (a+b for a,b in zip(low, high))).tobytes()
+        pause = bytes(len(dual))
+        for audio in (dual*10, (low.tobytes()+pause)*6,
+                      (dual+pause*2)*6, (dual+pause)*3, pause*10):
+            self.assertFalse(case.Disconnect().feed(audio))
+        audio = (dual+pause)*4
+        detector = case.Disconnect()
+        self.assertTrue(any(detector.feed(audio[i:i+317])
+                            for i in range(0, len(audio), 317)))
