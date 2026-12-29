@@ -11,7 +11,7 @@ if [[ ${1:-} == remove ]]; then
 fi
 test -f "$dial"
 grep -Fxq '[partywire-services]' "$dial"
-if grep -Eq '^[[:space:]]*exten[[:space:]]*=>[[:space:]]*614[[:space:]]*,' "$dial"; then
+if sed '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$dial" | grep -Eq '^[[:space:]]*exten[[:space:]]*=>[[:space:]]*614[[:space:]]*,'; then
   echo '614 already has an explicit route. Inspect it before proceeding.' >&2
   exit 1
 fi
@@ -23,6 +23,9 @@ test "$#" -gt 0 || { echo "Supply one or more lowercase first names"; exit 1; }
 umask 022
 install -d -m 755 "$root"
 install -d -o asterisk -g "$(id -gn asterisk)" -m 700 "$root/state"
+install -m 644 episodes.py "$root/"
+install -d -m 755 -o partywire "$root/media"
+runuser -u partywire -- env PYTHONPATH=/opt/partywire /opt/partywire/venv/bin/python "$root/episodes.py" "$root/media"
 install -m 644 case.py "$root/"
 cd "$root"
 python3 - "$@" <<'PY'
@@ -47,6 +50,7 @@ printf '%s\n' '#!/bin/sh' 'exec /opt/partywire-case/env/bin/python /opt/partywir
 chmod 755 run
 runuser -u asterisk -- env/bin/python -c 'import vosk,case; m=vosk.Model(str(case.ROOT/"model")); assert all(m.vosk_model_find_word(n)>=0 for n in case.profiles()); assert open("who.ulaw","rb").read(1)'
 cp -a "$dial" "$dial.case-$(date +%s)"
+sed -i '/^; BEGIN CASE PILOT$/,/^; END CASE PILOT$/d' "$dial"
 sed -i '/^\[partywire-services\]$/a ; BEGIN CASE PILOT\nexten => 614,1,Answer()\n same => n,AGI(/opt/partywire-case/run)\n same => n,Hangup()\n; END CASE PILOT' "$dial"
 asterisk -rx 'dialplan reload'
 asterisk -rx 'dialplan show 614@partywire-services'
