@@ -1,5 +1,60 @@
 """Local voice pilot. Play the original podcast audio with independent bookmarks."""
 import time
+import math
+import os
+import select
+from array import array
+
+# 40 ms of 8 kHz signed linear audio from EAGI fd 3.
+BLOCK = 320
+COEFF = [2 * math.cos(2 * math.pi * hz / 8000) for hz in (345.45, 444.2)]
+
+
+def band(samples, coeff):
+    a = b = 0.0
+    for sample in samples:
+        a, b = sample + coeff * a - b, a
+    return 2 * (a*a + b*b - coeff*a*b) / BLOCK
+
+
+class Disconnect:
+    def __init__(self):
+        self.buf = bytearray()
+        self.on = self.gap = self.count = 0
+        self.last = None
+        self.tick = 0
+
+    def feed(self, chunk):
+        self.buf.extend(chunk)
+        while len(self.buf) >= 2 * BLOCK:
+            samples = array("h", self.buf[:2 * BLOCK])
+            del self.buf[:2 * BLOCK]
+            self.tick += 1
+            energy = sum(x*x for x in samples)
+            tone = False
+            if energy > BLOCK * 35**2:
+                a, b = (band(samples, c) for c in COEFF)
+                tone = min(a,b) > .12 * energy and a+b > .68 * energy
+            if tone:
+                self.on += 1
+                self.gap = 0
+            else:
+                self.gap += 1
+                if self.gap == 2:
+                    # Expect ~255 ms bursts at ~510 ms intervals. Allow a
+                    # dropped frame, but reject a sustained dial tone.
+                    if 4 <= self.on <= 8:
+                        spacing = self.tick - (self.last or 0)
+                        self.count = self.count + 1 if self.last and 11 <= spacing <= 15 else 1
+                        self.last = self.tick
+                        if self.count >= 4:
+                            return True
+                    self.on = 0
+        return False
+
+
+detector = None
+
 from episodes import TITLES
 import fcntl
 import json
@@ -41,6 +96,19 @@ def build():
 
 def agi(cmd):
     print(cmd, flush=True)
+    if detector is not None:
+        while True:
+            ready, _, _ = select.select([0, 3], [], [])
+            if 3 in ready:
+                chunk = os.read(3, 4096)
+                if not chunk or detector.feed(chunk):
+                    # Closing AGI stdout interrupts STREAM FILE. The dialplan
+                    # then executes Hangup, releasing the gateway channel.
+                    if chunk:
+                        print("Case Files: Panasonic disconnect cadence detected", file=sys.stderr)
+                    raise EOFError
+            if 0 in ready:
+                break
     line = sys.stdin.readline()
     match = re.match(r"200 result=(-?\d+)", line)
     if not match or int(match[1]) < 0:
@@ -122,11 +190,14 @@ def listen_season(path, speak, listen, playback=stream, clock=time.monotonic):
     return False
 
 def main():
+    global detector
     import vosk
     vosk.SetLogLevel(-1)
     for line in sys.stdin:
         if not line.strip():
             break
+    if "--eagi" in sys.argv:
+        detector = Disconnect()
     model = vosk.Model(str(ROOT / "model"))
     names = profiles()
     for _ in range(3):
